@@ -5,12 +5,13 @@ import { BAR, PLAYER } from '../data/tuning.ts';
 export interface Player extends Vec3 {
   vx: number; vy: number; vz: number;
   yaw: number; pitch: number;
-  hp: number; jumps: number; grounded: boolean;
+  /** `size` is the hero's full health. */
+  hp: number; size: number; jumps: number; grounded: boolean;
   dash: number; dashCd: number; dashX: number; dashZ: number;
   safe: number; sinceHurt: number; walk: number;
 }
-export const makePlayer = (): Player => ({
-  x: 0, y: 0, z: 5, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, hp: PLAYER.maxHp, jumps: 0, grounded: true,
+export const makePlayer = (size = PLAYER.maxHp): Player => ({
+  x: 0, y: 0, z: 5, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, hp: size, size, jumps: 0, grounded: true,
   dash: 0, dashCd: 0, dashX: 0, dashZ: 0, safe: 1, sinceHurt: 9, walk: 0,
 });
 
@@ -32,6 +33,7 @@ export const makeBar = (): Bar => ({
 });
 
 export const hpFrac = (hp: number) => clamp(hp / PLAYER.maxHp, 0, 1);
+// These take health as 0-100, whatever the hero's full health is.
 /** More health: longer bar, more reach and knockback. Less health: faster and stronger. */
 export const barLength = (hp: number) => lerp(BAR.minLen, BAR.maxLen, hpFrac(hp));
 export const swingTime = (hp: number) => lerp(BAR.swingFast, BAR.swingSlow, hpFrac(hp));

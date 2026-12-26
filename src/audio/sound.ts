@@ -75,6 +75,10 @@ export class Sound {
       case 'charge': this.tone('sawtooth', 160, 460, 0.25, 0.3); break;
       case 'enemyshot': this.tone('sine', 900, 300, 0.18, 0.3); break;
       case 'stomp': this.tone('sine', 120, 28, 0.45, 1); this.hiss(0.3, 300, 0.9); break;
+      case 'ready': notes([523, 784, 1047, 1568], 0.07, 0.3); break;
+      case 'super': this.tone('sawtooth', 90, 1100, 0.5, 0.5); this.hiss(0.5, 1400, 0.7); break;
+      case 'blast': this.tone('sine', 150, 24, 0.7, 1); this.hiss(0.6, 500, 1); break;
+      case 'bolt': this.hiss(0.15, 4200, 0.7); this.tone('sawtooth', 1500, 90, 0.12, 0.35); break;
       case 'wave': notes([330, 440, 554, 660], 0.08); break;
       case 'boss': notes([220, 208, 196, 110], 0.18, 0.4); break;
       case 'win': notes([523, 659, 784, 1047, 784, 1047], 0.12, 0.3); break;

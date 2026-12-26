@@ -63,7 +63,7 @@ export function dressEnemy(m: Model, e: Enemy, time: number, frozen: boolean): v
   m.body.scale.set(1 + q + crouch, 1 - q - crouch, 1 + q);
   m.feet.forEach((f, i) => { f.position.z = 0.05 + (hop ? Math.sin(time * 9 + i * Math.PI) * 0.2 : 0); });
   const face = m.face!;
-  if (e.kind === 'badge') face.material = badgeFaces[Math.max(1, Math.min(3, e.hp))]!;
+  if (e.kind === 'badge') face.material = badgeFaces[Math.max(1, Math.min(3, Math.ceil(e.hp)))]!;
   else if (e.kind === 'popup') {
     const set = popupFaces[Math.floor(e.variant * 4) % 4]!;
     (face.material as THREE.Material[])[4] = angry ? set.angry : e.mode === 'tired' ? set.tired : set.calm;
@@ -85,22 +85,3 @@ export const goldShot = (m: THREE.Mesh) => { m.material = gold; };
 
 const ringGeo = new THREE.TorusGeometry(1, 0.03, 5, 48), ringMat = new THREE.MeshBasicMaterial({ color: 0x7dffb2 });
 export function shockModel(): THREE.Mesh { const m = new THREE.Mesh(ringGeo, ringMat); m.rotation.x = Math.PI / 2; return m; }
-
-// ---- The health bar ----
-/** Grows along +y from the grip. */
-export function barModel(): { group: THREE.Group; setLook: (length: number, hp: number, glow: boolean) => void } {
-  const fill = mat({ map: tex.hpTexture(), color: 0x4be08a, emissive: 0x4be08a, emissiveIntensity: 0.25 });
-  const group = new THREE.Group();
-  const geo = new THREE.BoxGeometry(1, 1, 1); geo.rotateZ(Math.PI / 2); geo.translate(0, 0.5, 0);
-  const frame = new THREE.Mesh(geo, ink), core = new THREE.Mesh(geo, fill);
-  group.add(frame, core);
-  return {
-    group,
-    setLook(length, hp, glow) {
-      const w = 0.17 + length * 0.05;
-      frame.scale.set(w * 1.22, length, w * 0.6); core.scale.set(w, length * 0.94, w * 0.7); core.position.y = length * 0.03;
-      const c = glow ? 0xffe14d : hp <= 30 ? 0xff4d6d : hp <= 60 ? 0xffc23d : 0x4be08a;
-      fill.color.setHex(c); fill.emissive.setHex(c); fill.emissiveIntensity = glow ? 0.9 : 0.25;
-    },
-  };
-}

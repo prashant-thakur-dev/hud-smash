@@ -26,7 +26,7 @@ export function bot(g: Game, f: number): Intent {
   if (g.bar.state === 'held' && Math.abs(off) < 0.5) i.swing = d < 3.4 && f % 3 === 0;
   i.throwIt = d > 7 && Math.abs(off) < 0.1 && f % 240 === 0;
   i.shoot = e.kind === 'spinner' && g.score > 1500 && Math.abs(off) < 0.1;
-  i.freeze = list.length >= 5;
+  i.freeze = list.length >= 5; i.superPower = list.length >= 3 || e.kind === 'boss';
   i.forward = d > 2.6 ? 1 : d < 1.4 ? -1 : 0;
   // Stay away from the edge.
   const s = Math.sin(p.yaw), c = Math.cos(p.yaw), nx = p.x - s * i.forward * 2, nz = p.z - c * i.forward * 2;

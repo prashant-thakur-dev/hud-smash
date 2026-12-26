@@ -15,7 +15,7 @@ canvas { display: block; position: fixed; inset: 0; touch-action: none; }
 .hp .fill { inset: 0 auto 0 0; background: var(--green); }
 .hp .text { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); }
 .hp.off { outline: 3px dashed var(--pale); }
-.hp.off .frame { opacity: 0; transform: translate(35vw, -30vh) rotate(-60deg) scale(1.4); }
+.hp.off .frame { opacity: .45; }
 .hp.call .frame { animation: wobble .25s infinite; }
 @keyframes wobble { 0%, 100% { transform: rotate(-1deg); } 50% { transform: rotate(1.2deg) scale(1.03); } }
 .score { right: 2.5vw; top: 2.5vh; text-align: right; font-size: 2.6em; }
@@ -31,13 +31,13 @@ canvas { display: block; position: fixed; inset: 0; touch-action: none; }
 .tools div { min-width: 4.6em; padding: 8px; border-radius: 10px; background: rgba(20, 16, 43, .75); font-size: .8em; }
 .tools b { display: block; font-size: 1.4em; color: var(--yellow); }
 .tools .wait { opacity: .45; }
-.lesson { left: 50%; top: 70%; transform: translateX(-50%); padding: 10px 22px; border-radius: 12px; background: var(--ink); color: var(--yellow); font-size: 1.15em; white-space: nowrap; animation: pulse .8s infinite alternate; }
+.lesson { left: 50%; top: 21%; transform: translateX(-50%); padding: 10px 22px; border-radius: 12px; background: var(--ink); color: var(--yellow); font-size: 1.15em; white-space: nowrap; animation: pulse .8s infinite alternate; }
 @keyframes pulse { to { transform: translateX(-50%) scale(1.05); } }
-.feed { left: 50%; top: 40%; transform: translate(-50%, -100%); text-align: center; font-size: 1.3em; }
+.feed { left: 60%; top: 50%; transform: translateY(-50%); font-size: 1.3em; }
 .feed p { margin: 0; animation: rise 1s forwards; white-space: nowrap; }
 .feed p.big { color: var(--yellow); font-size: 1.3em; }
 @keyframes rise { 0% { transform: scale(1.5); } 15% { transform: scale(1); } 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(-20px); } }
-.banner { left: 50%; top: 24%; transform: translateX(-50%); font-size: 4.2em; color: var(--yellow); white-space: nowrap; }
+.banner { left: 50%; top: 30%; transform: translateX(-50%); font-size: 4.2em; color: var(--yellow); white-space: nowrap; }
 .voice { left: 50%; bottom: 4vh; transform: translateX(-50%); max-width: 30vw; text-align: center; padding: 8px 16px; border-radius: 10px; background: var(--ink); }
 .voice b { color: var(--red); }
 .pain { inset: 0; box-shadow: inset 0 0 18vw var(--red); opacity: 0; }
@@ -55,3 +55,23 @@ canvas { display: block; position: fixed; inset: 0; touch-action: none; }
 .panel .big { font-size: 4em; }
 .panel .rank { font-size: 6em; line-height: 1; color: var(--yellow); }
 .panel .dim { color: var(--pale); font-size: .85em; }
+.power { left: 2.5vw; bottom: 11.5vh; width: 30vw; }
+.power div { height: 14px; margin-top: 4px; padding: 3px; border-radius: 8px; background: var(--ink); }
+.power i { display: block; height: 100%; border-radius: 5px; }
+.power.ready, .power.on { color: var(--yellow); font-size: 1.25em; animation: beat .4s infinite alternate; transform-origin: 0 100%; }
+.threat { left: 50%; top: 50%; width: 0; height: 0; margin: -14px 0 0 -18px; border: 18px solid transparent; border-top: 0; border-bottom: 26px solid var(--red); transform-origin: 50% 14px; opacity: 0; }
+.panel button { pointer-events: auto; cursor: pointer; padding: 8px 18px; border: 3px solid var(--ink); border-radius: 12px; background: #3d3180; color: #fff; font: inherit; }
+.panel button:hover, .panel button:focus-visible { outline: 3px solid #fff; }
+.panel button.go { background: var(--yellow); color: var(--ink); font-size: 1.6em; }
+.panel.title { place-content: stretch; grid-template: auto 1fr auto auto auto / 1fr; padding: 3vh 3vw; box-sizing: border-box; background: none; }
+.panel.title h1 { font-size: clamp(40px, 7vw, 110px); }
+.about { justify-self: start; align-self: center; width: 30vw; padding: 14px 18px; border-radius: 14px; background: rgba(20, 16, 43, .8); text-align: left; }
+.about h2 { margin: 0; font-size: 2.2em; }
+.about p { margin: .4em 0 0; }
+.about p b { color: var(--yellow); }
+.cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; width: 100%; max-width: 1200px; }
+.panel .cards button { padding: 8px 4px; }
+.panel .cards button.on { background: var(--c); color: var(--ink); text-shadow: none; }
+.cards small { display: block; font-size: .7em; opacity: .85; }
+.face { display: flex; justify-content: center; gap: 5px; width: 34px; height: 24px; margin: 0 auto 5px; padding-top: 10px; border: 3px solid var(--ink); border-radius: 8px; }
+.face b { width: 7px; height: 11px; background: var(--ink); }

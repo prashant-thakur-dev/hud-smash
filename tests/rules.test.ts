@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { idle } from '../src/core/input.ts';
+import { HEROES } from '../src/data/heroes.ts';
 import { ARENA_HALF } from '../src/data/tuning.ts';
 import { makeEnemy } from '../src/entities/enemy.ts';
 import { barLength, swingTime } from '../src/entities/player.ts';
@@ -69,9 +70,37 @@ test('enemies knocked off the edge are recycled for double points', () => {
 
 test('falling costs health and puts the player back', () => {
   const g = ripped(); g.player.x = ARENA_HALF + 2; steps(g, 90);
-  assert.equal(g.player.hp, 80); assert.ok(g.arena.onFloor(g.player.x, g.player.z));
+  assert.equal(g.player.hp, 85); assert.ok(g.arena.onFloor(g.player.x, g.player.z));
 });
 
 test('the same seed builds the same wave', () => {
   assert.deepEqual(buildWave(4, 42), buildWave(4, 42)); assert.notDeepEqual(buildWave(4, 42), buildWave(4, 43));
+});
+
+test('every direction moves the player', () => {
+  for (const [move, axis, sign] of [[{ forward: 1 }, 'z', -1], [{ forward: -1 }, 'z', 1], [{ right: 1 }, 'x', 1], [{ right: -1 }, 'x', -1]] as const) {
+    const g = ripped(), from = g.player[axis];
+    steps(g, 20, { ...idle(), ...move });
+    assert.ok((g.player[axis] - from) * sign > 1);
+  }
+});
+
+test('each superpower needs a full meter and beats a nearby crowd', () => {
+  for (const hero of HEROES) {
+    const g = new Game(1, hero);
+    g.update(DT, { ...idle(), swing: true });
+    for (let k = 0; k < 4; k++) add(g, 'badge', k * 2 - 3, 0);
+    g.update(DT, { ...idle(), superPower: true });
+    assert.equal(g.superLeft, 0, hero.name);
+    g.power = 100; g.update(DT, { ...idle(), superPower: true });
+    assert.ok(g.superLeft > 0 && g.power < 100, hero.name);
+    // LAGG's power helps the player attack; the others attack by themselves.
+    steps(g, 260, hero.id === 'lagg' ? { ...idle(), swing: true, forward: 0.3 } : idle());
+    assert.ok(g.kills >= 2, `${hero.name} got ${g.kills}`);
+  }
+});
+
+test('a second chance starts at the same wave', () => {
+  const g = new Game(5, HEROES[2], 6, 4000);
+  steps(g, 260); assert.equal(g.wave, 6); assert.ok(g.boss); assert.equal(g.score, 4000);
 });

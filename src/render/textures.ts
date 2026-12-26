@@ -63,12 +63,6 @@ export const startTexture = (angry: boolean) => paint(512, 256, (c) => {
   c.lineWidth = 18; c.strokeStyle = INK; c.beginPath(); c.moveTo(124, 30); c.lineTo(212, 58); c.moveTo(388, 30); c.lineTo(300, 58); c.stroke();
 });
 
-export const hpTexture = () => paint(256, 64, (c) => {
-  c.fillStyle = '#ffffff'; c.fillRect(0, 0, 256, 64);
-  c.fillStyle = 'rgba(0,0,0,0.18)'; c.fillRect(0, 44, 256, 20);
-  label(c, 'HP', 214, 34, 44, '#ffffff', INK);
-});
-
 export const windowTexture = (i: number) => paint(256, 176, (c) => {
   c.fillStyle = ['#ffd6e8', '#d6f5ff', '#fff3c4', '#dcd6ff'][i % 4]!; c.fillRect(0, 0, 256, 176);
   c.fillStyle = ['#ff7bac', '#4cc9f0', '#ffb703', '#8f7bff'][i % 4]!; c.fillRect(0, 0, 256, 34);

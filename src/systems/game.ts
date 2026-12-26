@@ -1,7 +1,8 @@
 import { clamp, dist3, lerp, lookDir, type Vec3 } from '../core/math.ts';
 import type { Intent } from '../core/input.ts';
-import { BAR, COMBO, ENEMY, FREEZE, GRAVITY, GUN, PLAYER, RANKS } from '../data/tuning.ts';
+import { BAR, COMBO, ENEMY, FREEZE, GRAVITY, GUN, PLAYER, RANKS, SUPER } from '../data/tuning.ts';
 import { LINES, type LineKey } from '../data/lines.ts';
+import { HEROES, type Hero } from '../data/heroes.ts';
 import { centre, makeEnemy, type Enemy } from '../entities/enemy.ts';
 import { barDamage, barLength, hpFrac, makeBar, makePlayer, swingTime } from '../entities/player.ts';
 import { Arena, PADS } from '../world/arena.ts';
@@ -9,9 +10,9 @@ import { BOSS_WAVE, buildWave, type Spawn } from './waves.ts';
 
 export type EventName = 'rip' | 'dock' | 'swing' | 'hit' | 'kill' | 'slam' | 'throw' | 'catch' | 'hurt' | 'dash' | 'jump'
   | 'pad' | 'wave' | 'boss' | 'over' | 'win' | 'charge' | 'shoot' | 'empty' | 'freeze' | 'unfreeze' | 'recycled' | 'reflect'
-  | 'stomp' | 'enemyshot' | 'fall';
+  | 'stomp' | 'ready' | 'super' | 'blast' | 'bolt' | 'enemyshot' | 'fall';
 /** Things that happened, for the sound, drawing and HUD code to react to. */
-export interface GameEvent { name: EventName; at?: Vec3; color?: number; text?: string }
+export interface GameEvent { name: EventName; at?: Vec3; color?: number; text?: string; to?: Vec3 }
 
 export interface Digit extends Vec3 { id: number; vx: number; vy: number; vz: number; life: number; digit: number }
 export interface Shot extends Vec3 { id: number; vx: number; vy: number; vz: number; life: number; mine: boolean }
@@ -19,12 +20,16 @@ export interface Wave { x: number; z: number; r: number; hit: boolean }
 
 const COLORS = { badge: 0xff4d6d, popup: 0x5aa9ff, spinner: 0xc77dff, boss: 0x4be08a } as const;
 const TUTORIAL = ['rip', 'smash', 'throw', 'shoot', 'freeze'] as const;
+const SUPER_TIME = { pix: 4, lagg: 6, buffer: 3, bit: 4, cache: 1.5, wifi: 1.8 } as const;
 
 /** All the rules. Knows nothing about the screen or speakers, so it can run in a test. */
 export class Game {
   readonly seed: number;
+  readonly hero: Hero;
+  /** True after using a second chance. */
+  readonly continued: boolean;
   arena = new Arena();
-  player = makePlayer();
+  player;
   bar = makeBar();
   enemies: Enemy[] = [];
   digits: Digit[] = [];
@@ -37,6 +42,9 @@ export class Game {
   over = false; won = false;
   line = ''; lineTime = 0;
   shake = 0;
+  /** Superpower charge, 0-100. */
+  power = 0;
+  superLeft = 0;
   used = new Set<string>();
   private queue: Spawn[] = [];
   private waveTime = 0;
@@ -45,15 +53,29 @@ export class Game {
   private swingBuffer = 0;
   private gunCd = 0;
   private nextId = 1;
+  private pulse = 0;
 
-  constructor(seed: number) { this.seed = seed; this.say('start'); }
+  /** `wave` and `score` continue an earlier run after losing. */
+  constructor(seed: number, hero: Hero = HEROES[0]!, wave = 1, score = 0) {
+    this.seed = seed; this.hero = hero; this.continued = wave > 1;
+    this.player = makePlayer(hero.hp);
+    this.wave = wave - 1; this.score = score;
+    if (this.continued) { this.power = 100; for (const t of TUTORIAL) this.used.add(t); }
+    this.say('start');
+  }
+
+  /** Health as a percentage. */
+  get health(): number { return (this.player.hp / this.player.size) * 100; }
+  get reach(): number { return barLength(this.health) + this.hero.reach; }
+  get swingLength(): number { return swingTime(this.health) * this.hero.swing; }
 
   get mult(): number { return Math.min(COMBO.maxMult, 1 + Math.floor(this.combo / COMBO.step)); }
   get rank(): string { return RANKS.find(([, need]) => this.score >= need)![0]; }
   get boss(): Enemy | undefined { return this.enemies.find((e) => e.kind === 'boss'); }
   /** The next control the player has not tried yet. */
   get lesson(): string | undefined {
-    if (this.bar.state === 'docked' && this.player.hp > 60) return 'rip';
+    if (this.bar.state === 'docked' && this.health > 60) return 'rip';
+    if (this.power >= 100 && !this.used.has('super')) return 'super';
     return TUTORIAL.find((t) => !this.used.has(t) && (t !== 'shoot' || this.score >= 200));
   }
   eye(): Vec3 { const p = this.player; return { x: p.x, y: p.y + PLAYER.eye, z: p.z }; }
@@ -72,6 +94,7 @@ export class Game {
     if (input.freeze) this.freeze();
     if (input.dash) this.dash(input);
     if (input.jump) this.jump();
+    if (input.superPower) this.startSuper();
     if (this.stop > 0) { this.stop -= dt; return; }
 
     this.time += dt;
@@ -81,6 +104,7 @@ export class Game {
     this.updateSwing(dt);
     this.updateThrown(dt);
     this.updateGun(dt, input.shoot);
+    this.updateSuper(dt);
     if (this.frozen > 0) {
       if ((this.frozen -= dt) <= 0) { this.frozen = 0; this.emit('unfreeze'); }
       for (const e of this.enemies) e.flash = Math.max(0, e.flash - dt);
@@ -129,11 +153,12 @@ export class Game {
     p.dashCd = Math.max(0, p.dashCd - dt); p.safe = Math.max(0, p.safe - dt); p.sinceHurt += dt;
     if (p.dash > 0) {
       p.dash -= dt;
+      if (this.hero.id === 'lagg') this.around(p, 1.6, (e) => { if (e.bumpCd <= 0) { e.bumpCd = 0.4; this.hit(e, 2, p.dashX, p.dashZ, 11); } });
       p.vx = p.dashX * PLAYER.dashSpeed; p.vz = p.dashZ * PLAYER.dashSpeed; p.vy = Math.max(p.vy, 0);
       if (p.dash <= 0) { p.vx *= 0.4; p.vz *= 0.4; }
     } else {
-      const w = this.wish(input), k = 1 - Math.exp(-(p.grounded ? PLAYER.accel : PLAYER.accel * 0.5) * dt);
-      p.vx += (w.x * PLAYER.speed - p.vx) * k; p.vz += (w.z * PLAYER.speed - p.vz) * k;
+      const w = this.wish(input), top = PLAYER.speed * this.hero.speed * (this.superLeft > 0 && this.hero.id === 'lagg' ? 1.35 : 1), k = 1 - Math.exp(-(p.grounded ? PLAYER.accel : PLAYER.accel * 0.5) * dt);
+      p.vx += (w.x * top - p.vx) * k; p.vz += (w.z * top - p.vz) * k;
     }
     p.x += p.vx * dt; p.z += p.vz * dt;
     this.arena.collide(p, PLAYER.r);
@@ -152,16 +177,16 @@ export class Game {
       this.emit('fall'); this.damage(PLAYER.fallDamage, 'fall'); p.safe = 1.6;
     }
     // The trade-off: health only comes back while the bar is on the HUD.
-    if (this.bar.state === 'docked' && p.sinceHurt > PLAYER.regenDelay) p.hp = Math.min(PLAYER.maxHp, p.hp + PLAYER.regen * dt);
+    if (this.bar.state === 'docked' && p.sinceHurt > PLAYER.regenDelay) p.hp = Math.min(this.player.size, p.hp + PLAYER.regen * dt);
   }
 
   private damage(amount: number, line: LineKey = 'hurt'): void {
-    const p = this.player, before = p.hp;
+    const p = this.player, before = this.health;
     p.hp -= amount; p.safe = PLAYER.hurtSafe; p.sinceHurt = 0;
     this.combo = 0; this.comboTime = 0; this.kick(0.9); this.stop = 0.07;
     this.emit('hurt');
     if (p.hp <= 0) { p.hp = 0; this.over = true; this.say('over'); this.emit('over'); }
-    else if (before > BAR.critHp && p.hp <= BAR.critHp) { this.say('low'); this.emit('hit', undefined, undefined, 'TINY BAR = DOUBLE DAMAGE'); }
+    else if (before > BAR.critHp && this.health <= BAR.critHp) { this.say('low'); this.emit('hit', undefined, undefined, 'SHORT WEAPON = DOUBLE DAMAGE'); }
     else if (line !== 'hurt' || Math.random() < 0.35) this.say(line);
   }
 
@@ -190,13 +215,13 @@ export class Game {
   }
 
   private updateSwing(dt: number): void {
-    const { bar: b, player: p } = this;
+    const { bar: b } = this;
     if (b.state === 'docked') {
       if (this.swingBuffer > 0) { this.rip(); this.swingBuffer = 0; }
       return;
     }
     if (b.state !== 'held') return;
-    const total = swingTime(p.hp);
+    const total = this.swingLength;
     if (b.swing < 0) {
       if (this.swingBuffer <= 0) return;
       b.swing = 0; b.side = b.side === 1 ? -1 : 1; b.hits.clear();
@@ -210,16 +235,19 @@ export class Game {
 
   private swingHits(): void {
     const { bar: b, player: p } = this;
-    const eye = this.eye(), dir = lookDir(p.yaw, p.pitch), reach = barLength(p.hp) + 1.1;
+    const eye = this.eye(), dir = lookDir(p.yaw, p.pitch), reach = this.reach + 1.1;
     const inFront = (c: Vec3, r: number) => {
       const d = dist3(c, eye);
-      return d < reach + r && (d < r + 0.8 || ((c.x - eye.x) * dir.x + (c.y - eye.y) * dir.y + (c.z - eye.z) * dir.z) / d > BAR.cone);
+      const dx = c.x - eye.x, dz = c.z - eye.z, flat = Math.hypot(dx, dz) || 1;
+      // Only the compass direction matters, so nobody has to look down at short enemies.
+      return d < reach + r + 0.4 && (flat < r + 0.8 || (dx * -Math.sin(p.yaw) + dz * -Math.cos(p.yaw)) / flat > BAR.cone);
     };
     for (const e of this.enemies) {
       if (e.mode === 'dying' || b.hits.has(e.id) || !inFront(centre(e), e.r)) continue;
       b.hits.add(e.id);
       this.used.add('smash');
-      this.hit(e, barDamage(p.hp, b.charged), -Math.sin(p.yaw), -Math.cos(p.yaw), this.knock());
+      this.hit(e, this.strength(), -Math.sin(p.yaw), -Math.cos(p.yaw), this.knock());
+      if (this.hero.id === 'wifi') this.chain(e);
     }
     // Baseball: bat shots straight back to where you are looking.
     for (const s of this.shots) {
@@ -231,7 +259,12 @@ export class Game {
     }
   }
 
-  private knock(): number { return lerp(BAR.knockMin, BAR.knockMax, hpFrac(this.player.hp)) + (this.bar.charged ? 8 : 0); }
+  private strength(): number {
+    const { id, damage } = this.hero;
+    const base = barDamage(this.health, this.bar.charged) + damage + (id === 'pix' && this.bar.charged ? 2 : 0);
+    return id === 'lagg' && this.superLeft > 0 ? base * 2 : base;
+  }
+  private knock(): number { return this.hero.knock * lerp(BAR.knockMin, BAR.knockMax, hpFrac(this.health)) + (this.bar.charged ? 8 : 0); }
 
   private throwBar(): void {
     const { bar: b, player: p } = this;
@@ -247,7 +280,7 @@ export class Game {
   }
 
   private updateThrown(dt: number): void {
-    const { bar: b, player: p } = this;
+    const { bar: b } = this;
     if (b.state !== 'thrown') return;
     b.age += dt;
     const eye = this.eye();
@@ -265,9 +298,9 @@ export class Game {
     b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
     const l = Math.hypot(b.vx, b.vz) || 1;
     for (const e of this.enemies) {
-      if (e.mode === 'dying' || b.hits.has(e.id) || dist3(centre(e), b) > e.r + barLength(p.hp) * 0.4) continue;
+      if (e.mode === 'dying' || b.hits.has(e.id) || dist3(centre(e), b) > e.r + barLength(this.health) * 0.4) continue;
       b.hits.add(e.id);
-      this.hit(e, barDamage(p.hp, b.charged), b.vx / l, b.vz / l, this.knock() * 0.8);
+      this.hit(e, this.strength(), b.vx / l, b.vz / l, this.knock() * 0.8);
     }
   }
 
@@ -285,6 +318,10 @@ export class Game {
     return best;
   }
 
+  private fire(from: Vec3, d: Vec3, digit: number): void {
+    this.digits.push({ id: this.nextId++, digit, life: GUN.life, ...from, vx: d.x * GUN.speed, vy: d.y * GUN.speed, vz: d.z * GUN.speed });
+  }
+
   private updateGun(dt: number, firing: boolean): void {
     this.gunCd = Math.max(0, this.gunCd - dt);
     if (firing && this.gunCd <= 0) {
@@ -294,11 +331,10 @@ export class Game {
         const text = String(this.score), eye = this.eye(), look = lookDir(this.player.yaw, this.player.pitch);
         const d = this.assist(eye, look, 0.993), c = Math.cos(this.player.yaw), s = Math.sin(this.player.yaw);
         this.score -= GUN.cost;
-        this.digits.push({
-          id: this.nextId++, digit: Number(text[Math.floor(Math.random() * text.length)]), life: GUN.life,
-          x: eye.x + d.x + c * 0.25, y: eye.y + d.y - 0.15, z: eye.z + d.z - s * 0.25,
-          vx: d.x * GUN.speed, vy: d.y * GUN.speed, vz: d.z * GUN.speed,
-        });
+        for (const spread of this.hero.id === 'bit' ? [-0.07, 0, 0.07] : [0]) {
+          const dir = { x: d.x + c * spread, y: d.y, z: d.z - s * spread };
+          this.fire({ x: eye.x + d.x + c * 0.25, y: eye.y + d.y - 0.15, z: eye.z + d.z - s * 0.25 }, dir, Number(text[Math.floor(Math.random() * text.length)]));
+        }
         if (!this.used.has('shoot')) this.say('shoot');
         this.used.add('shoot'); this.emit('shoot');
       }
@@ -321,6 +357,83 @@ export class Game {
     this.emit('freeze', undefined, undefined, 'PAUSED! SMASH THEM!'); this.say('freeze');
   }
 
+  // ---- Superpowers ----
+  private around(at: Vec3, radius: number, act: (e: Enemy) => void): void {
+    for (const e of this.enemies) if (e.mode !== 'dying' && dist3(centre(e), { x: at.x, y: at.y + 1, z: at.z }) < radius + e.r) act(e);
+  }
+
+  /** Damages and launches everything around a point. The boss takes half. */
+  private blast(at: Vec3, radius: number, damage: number, knock: number): void {
+    this.around(at, radius, (e) => {
+      const dx = e.x - at.x, dz = e.z - at.z, d = Math.hypot(dx, dz) || 1;
+      this.hit(e, e.kind === 'boss' ? damage / 2 : damage, dx / d, dz / d, knock);
+    });
+  }
+
+  private nearest(from: Vec3, radius: number, skip: Enemy[] = []): Enemy[] {
+    return this.enemies.filter((e) => e.mode !== 'dying' && !skip.includes(e) && dist3(e, from) < radius).sort((a, b) => dist3(a, from) - dist3(b, from));
+  }
+
+  private bolt(from: Vec3, to: Vec3): void { this.events.push({ name: 'bolt', at: from, to, color: 0xd9c2ff }); }
+
+  private chain(from: Enemy): void {
+    for (const e of this.nearest(from, 7, [from]).slice(0, 2)) {
+      this.bolt(centre(from), centre(e));
+      this.hit(e, 1, 0, 0, 3);
+    }
+  }
+
+  private startSuper(): void {
+    const p = this.player, id = this.hero.id;
+    if (this.power < 100 || this.superLeft > 0) return;
+    this.power = 0; this.superLeft = SUPER_TIME[id]; this.pulse = 0; this.used.add('super');
+    p.safe = Math.max(p.safe, this.superLeft + 0.3);
+    this.emit('super', undefined, this.hero.color, this.hero.superName + '!'); this.say('super'); this.kick(0.8);
+    if (id === 'lagg') this.frozen = this.superLeft;
+    if (id === 'buffer') { p.vy = 15; p.grounded = false; p.jumps = PLAYER.jumps; }
+  }
+
+  private updateSuper(dt: number): void {
+    if (this.superLeft <= 0) return;
+    const p = this.player, id = this.hero.id;
+    this.superLeft = Math.max(0, this.superLeft - dt); this.pulse -= dt;
+    const tick = (gap: number) => { if (this.pulse > 0) return false; this.pulse += gap; return true; };
+    if (id === 'pix' && tick(0.28)) { this.emit('swing'); this.blast(p, 6, 3, 24); }
+    else if (id === 'buffer' && p.grounded) {
+      this.superLeft = 0; this.kick(1);
+      this.emit('blast', { ...p }, this.hero.color, 'CRASH!'); this.blast(p, 13, 9, 26);
+    } else if (id === 'bit' && tick(0.07)) {
+      const from = { x: p.x, y: p.y + 2.4, z: p.z }, list = this.nearest(from, 40), e = list[Math.floor(Math.random() * Math.min(3, list.length))];
+      if (e) {
+        const c = centre(e), d = dist3(c, from) || 1;
+        this.fire(from, { x: (c.x - from.x) / d, y: (c.y - from.y) / d, z: (c.z - from.z) / d }, Math.floor(Math.random() * 10));
+        this.emit('shoot');
+      }
+    } else if (id === 'cache') {
+      const at = { x: p.x - Math.sin(p.yaw) * 5, y: p.y, z: p.z - Math.cos(p.yaw) * 5 };
+      if (this.superLeft > 0) {
+        this.around(at, 22, (e) => {
+          if (e.kind === 'boss') return;
+          const dx = at.x - e.x, dz = at.z - e.z, d = Math.hypot(dx, dz) || 1, s = Math.min(16, d * 5);
+          e.vx = (dx / d) * s; e.vz = (dz / d) * s; e.bumpCd = 0.3;
+        });
+        if (tick(0.15)) this.emit('slam', { x: at.x, y: 1, z: at.z }, this.hero.color);
+      } else {
+        this.emit('blast', at, this.hero.color, 'EMPTIED!'); this.blast(at, 8, 8, 22);
+        p.hp = Math.min(p.size, p.hp + 45);
+      }
+    } else if (id === 'wifi' && tick(0.17)) {
+      const list = this.nearest(p, 45), e = list[Math.floor(Math.random() * list.length)];
+      if (e) { const c = centre(e); this.bolt({ x: c.x, y: 22, z: c.z }, c); this.kick(0.4); this.hit(e, 6, 0, 0, 9); }
+    }
+  }
+
+  private charge(amount: number): void {
+    if (this.superLeft > 0 || this.power >= 100) return;
+    this.power = Math.min(100, this.power + amount);
+    if (this.power >= 100) this.emit('ready', undefined, undefined, 'SUPERPOWER READY! PRESS C');
+  }
+
   // ---- Damage to enemies ----
   private push(e: Enemy, dx: number, dz: number, speed: number, lift = BAR.lift): void {
     const k = e.kind === 'boss' ? 0 : e.kind === 'popup' ? 0.8 : 1;
@@ -328,7 +441,9 @@ export class Game {
   }
 
   private hit(e: Enemy, damage: number, dx: number, dz: number, knock: number): void {
+    if (e.mode === 'dying') return;
     e.hp -= damage; e.flash = 0.16;
+    if (e.kind === 'boss') this.charge(SUPER.bossHit);
     this.push(e, dx, dz, knock, knock > 8 ? BAR.lift : 1.5);
     const big = damage >= 2;
     this.kick(big ? 0.35 : 0.1);
@@ -342,11 +457,13 @@ export class Game {
     this.kills++; this.combo++; this.comboTime = COMBO.window; this.bestCombo = Math.max(this.bestCombo, this.combo);
     const points = ENEMY[e.kind].score * this.mult * (label ? 2 : 1);
     this.score += points;
+    this.charge(SUPER[e.kind]);
+    if (this.hero.id === 'cache') this.player.hp = Math.min(this.player.size, this.player.hp + 4);
     this.emit(label ? 'recycled' : 'kill', centre(e), COLORS[e.kind], `${label}+${points}`);
     if (e.kind !== 'boss') return;
     this.won = true;
     // Quick and healthy runs earn a bonus.
-    this.score += Math.max(0, Math.round(300 - this.time)) * 50 + Math.round(this.player.hp) * 50;
+    this.score += Math.max(0, Math.round(300 - this.time)) * 50 + Math.round(this.health) * 50;
     this.say('win'); this.emit('win');
   }
 
@@ -378,7 +495,7 @@ export class Game {
   private thinkWalker(e: Enemy, dx: number, dz: number, d: number): [number, number] {
     if (e.mode === 'spawn') return [0, 0];
     if (e.mode === 'walk') {
-      if (e.kind === 'popup' && e.timer <= 0 && d < 14 && e.grounded) { e.mode = 'windup'; e.timer = 0.75; }
+      if (e.kind === 'popup' && e.timer <= 0 && d < 14 && e.grounded) { e.mode = 'windup'; e.timer = ENEMY.windup; }
       const s = e.speed;
       // Walkers respect the edge; only knocks and charges carry them over.
       return this.arena.onFloor(e.x + dx * 0.5, e.z + dz * 0.5, 0.4) ? [dx * s, dz * s] : [0, 0];
@@ -457,7 +574,7 @@ export class Game {
       e.vy -= GRAVITY * dt; e.y += e.vy * dt;
       if (e.mode === 'leap') { e.x = clamp(e.x + e.dirX * dt, -17, 17); e.z = clamp(e.z + e.dirZ * dt, -17, 17); }
       if (e.y <= 0) {
-        e.y = 0; e.vy = 0; e.mode = 'tired'; e.timer = angry ? 1.1 : 1.7;
+        e.y = 0; e.vy = 0; e.mode = 'tired'; e.timer = angry ? 1.5 : 2.1;
         this.shockwaves.push({ x: e.x, z: e.z, r: e.r, hit: false });
         this.kick(0.8); this.emit('stomp', { ...e }, 0x4be08a);
         if (angry && this.enemies.filter((o) => o.kind !== 'boss' && o.mode !== 'dying').length < 5) {
@@ -499,7 +616,7 @@ export class Game {
     for (const w of this.shockwaves) {
       w.r += 13 * dt;
       if (!w.hit && p.y < 0.6 && Math.abs(Math.hypot(p.x - w.x, p.z - w.z) - w.r) < 0.6 && p.safe <= 0) {
-        w.hit = true; this.hurtFrom({ x: w.x, y: 0, z: w.z }, 15);
+        w.hit = true; this.hurtFrom({ x: w.x, y: 0, z: w.z }, ENEMY.shockDamage);
       }
     }
     this.shockwaves = this.shockwaves.filter((w) => w.r < 26);
@@ -511,12 +628,12 @@ export class Game {
     if (this.queue.length === 0 && this.enemies.length === 0) {
       this.waveGap -= dt;
       if (this.waveGap > 0) return;
-      if (this.wave > 0) { this.score += this.wave * 250; this.player.hp = Math.min(PLAYER.maxHp, this.player.hp + PLAYER.waveHeal); }
+      if (this.wave > 0 && this.time > 4) { this.score += this.wave * 250; this.player.hp = Math.min(this.player.size, this.player.hp + PLAYER.waveHeal); }
       this.wave++; this.waveGap = 1.8; this.waveTime = 0;
       this.queue = buildWave(this.wave, this.seed);
       const boss = this.wave === BOSS_WAVE;
       this.emit(boss ? 'boss' : 'wave');
-      if (boss) this.say('boss');
+      if (boss) { this.say('boss'); this.player.hp = this.player.size; this.power = 100; }
     }
     if (this.frozen > 0) return;
     this.waveTime += dt;

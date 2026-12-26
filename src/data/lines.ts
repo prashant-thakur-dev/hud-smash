@@ -7,6 +7,7 @@ export const LINES = {
   shoot: ['Those are your POINTS, genius!', 'Spending score like pocket money, I see.'],
   freeze: ['Who told you that button WORKS?!', 'You cannot pause ME!'],
   recycled: ['Straight into the recycle bin.', 'That one is not coming back.'],
+  super: ['That is NOT in the patch notes!', 'Who gave you THAT?!', 'Nerf. NERF!'],
   low: ['Tiny bar. Tiny chances.', 'You are holding a toothpick.'],
   hurt: ['Ha! Got a piece of it!', 'That looked expensive.'],
   fall: ['The floor was right THERE.', 'Mind the edge. Too late.'],

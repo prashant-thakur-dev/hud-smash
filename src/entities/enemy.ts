@@ -16,9 +16,8 @@ export interface Enemy extends Vec3 {
 
 export function makeEnemy(id: number, kind: EnemyKind, x: number, z: number, wave: number, variant: number): Enemy {
   const d = ENEMY[kind];
-  const hp = d.hp + (kind === 'badge' && wave >= 4 ? 1 : 0);
   return {
-    id, kind, x, y: 14 + variant * 4, z, vx: 0, vy: 0, vz: 0, r: d.r, hp, maxHp: hp,
+    id, kind, x, y: 14 + variant * 4, z, vx: 0, vy: 0, vz: 0, r: d.r, hp: d.hp, maxHp: d.hp,
     speed: d.speed * (1 + wave * 0.07) * (0.85 + variant * 0.3),
     mode: 'spawn', timer: 1 + variant, dirX: 0, dirZ: 0, yaw: 0, flash: 0, bumpCd: 0, grounded: false, variant,
   };

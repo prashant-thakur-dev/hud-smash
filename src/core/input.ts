@@ -5,16 +5,15 @@ export interface Intent {
   /** Camera turn in radians. */
   turn: number; tilt: number;
   jump: boolean; dash: boolean;
-  swing: boolean; throwIt: boolean; shoot: boolean; freeze: boolean; heal: boolean;
+  swing: boolean; superPower: boolean; throwIt: boolean; shoot: boolean; freeze: boolean; heal: boolean;
 }
 
 export const idle = (): Intent => ({
   forward: 0, right: 0, turn: 0, tilt: 0, jump: false, dash: false,
-  swing: false, throwIt: false, shoot: false, freeze: false, heal: false,
+  swing: false, superPower: false, throwIt: false, shoot: false, freeze: false, heal: false,
 });
 
 const PREVENT = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Enter', 'Tab']);
-const KEY_TURN = 2.6 / 60;
 
 export class Input {
   sensitivity = 0.0023;
@@ -24,12 +23,15 @@ export class Input {
   private my = 0;
 
   constructor() {
+    // Capture phase: browser extensions with their own A/S/D/R shortcuts would otherwise swallow these keys.
+    const first = { capture: true };
     addEventListener('keydown', (e) => {
       if (PREVENT.has(e.code)) e.preventDefault();
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (!e.repeat) this.pressed.add(e.code);
       this.held.add(e.code);
-    });
-    addEventListener('keyup', (e) => this.held.delete(e.code));
+    }, first);
+    addEventListener('keyup', (e) => this.held.delete(e.code), first);
     addEventListener('blur', () => this.held.clear());
     addEventListener('mousemove', (e) => {
       // Some browsers report rare huge jumps while the mouse is locked.
@@ -46,14 +48,15 @@ export class Input {
   releaseAll(): void { this.held.clear(); this.endStep(); }
 
   intent(): Intent {
-    const on = (c: string) => (this.held.has(c) || this.pressed.has(c) ? 1 : 0);
+    const on = (...c: string[]) => (c.some((k) => this.held.has(k) || this.pressed.has(k)) ? 1 : 0);
     return {
-      forward: on('KeyW') - on('KeyS'), right: on('KeyD') - on('KeyA'),
-      turn: -this.mx * this.sensitivity + (on('ArrowLeft') - on('ArrowRight')) * KEY_TURN,
-      tilt: -this.my * this.sensitivity + (on('ArrowUp') - on('ArrowDown')) * KEY_TURN * 0.7,
+      forward: on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown'), right: on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft'),
+      turn: -this.mx * this.sensitivity,
+      tilt: -this.my * this.sensitivity,
       jump: this.hit('Space'), dash: this.hit('ShiftLeft', 'ShiftRight'),
       swing: on('Mouse0') === 1 || on('KeyJ') === 1, throwIt: this.hit('Mouse2', 'KeyK'),
-      shoot: on('KeyQ') === 1, freeze: this.hit('KeyE'), heal: this.hit('KeyR'),
+      shoot: on('KeyQ') === 1, freeze: this.hit('KeyE'), heal: this.hit('KeyR', 'KeyT'),
+      superPower: this.hit('KeyC', 'KeyX', 'Mouse1'),
     };
   }
 }

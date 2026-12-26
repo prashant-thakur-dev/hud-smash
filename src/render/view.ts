@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { clamp, lerp } from '../core/math.ts';
+import { clamp, lerp, lookDir } from '../core/math.ts';
 import { ARENA_HALF } from '../data/tuning.ts';
-import { barLength, swingTime } from '../entities/player.ts';
+import { HEROES, type Hero } from '../data/heroes.ts';
 import type { Game, GameEvent } from '../systems/game.ts';
 import { KEYS, PADS } from '../world/arena.ts';
+import { heroModel, weaponModel, type HeroModel, type Weapon } from './heroes.ts';
 import * as models from './models.ts';
 import { floorTexture, keyTexture, windowTexture } from './textures.ts';
 
@@ -25,10 +26,16 @@ export class View {
   private bitData: Bit[] = [];
   private nextBit = 0;
   private hands = new THREE.Group();
-  private held = models.barModel();
+  private held!: Weapon;
+  private heroMesh!: HeroModel;
+  private heroId = '';
+  /** False shows the hero from behind, so you can see enemies at your feet. */
+  firstPerson = false;
+  private bolts: { mesh: THREE.Mesh; life: number }[] = [];
+  private rings: { mesh: THREE.Mesh; life: number; color: THREE.MeshBasicMaterial }[] = [];
   private pivot = new THREE.Group();
   private gloves: THREE.Mesh[] = [];
-  private loose = models.barModel();
+  private loose!: Weapon;
   private helper = new THREE.Object3D();
   private color = new THREE.Color();
   private ripTime = 0;
@@ -51,14 +58,35 @@ export class View {
     this.bits = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), MAX_BITS);
     this.shadows.frustumCulled = this.bits.frustumCulled = false;
     for (let i = 0; i < MAX_BITS; i++) { this.bits.setColorAt(i, this.color.set(0xffffff)); this.bitData.push({ x: 0, y: -99, z: 0, vx: 0, vy: 0, vz: 0, life: 0, size: 0 }); }
-    this.scene.add(this.shadows, this.bits, this.loose.group);
+    this.scene.add(this.shadows, this.bits);
+    this.buildEffects();
 
     const glove = new THREE.BoxGeometry(0.1, 0.095, 0.12), yellow = new THREE.MeshLambertMaterial({ color: 0xffe14d });
     for (const s of [-1, 1]) { const g = new THREE.Mesh(glove, yellow); g.position.set(s * 0.42, -0.4, -0.7); this.gloves.push(g); this.hands.add(g); }
-    this.held.group.scale.setScalar(0.27);
-    this.pivot.add(this.held.group); this.hands.add(this.pivot); this.camera.add(this.hands);
+    this.setHero(HEROES[0]!);
+    this.hands.add(this.pivot); this.camera.add(this.hands);
     addEventListener('resize', () => this.resize());
     this.resize();
+  }
+
+  private buildEffects(): void {
+    const line = new THREE.BoxGeometry(0.16, 0.16, 1), bright = new THREE.MeshBasicMaterial({ color: 0xe6d6ff });
+    for (let i = 0; i < 10; i++) { const mesh = new THREE.Mesh(line, bright); mesh.visible = false; this.bolts.push({ mesh, life: 0 }); this.scene.add(mesh); }
+    const hoop = new THREE.TorusGeometry(1, 0.05, 5, 40);
+    for (let i = 0; i < 3; i++) {
+      const color = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }), mesh = new THREE.Mesh(hoop, color);
+      mesh.rotation.x = Math.PI / 2; mesh.visible = false; this.rings.push({ mesh, life: 0, color }); this.scene.add(mesh);
+    }
+  }
+
+  private setHero(hero: Hero): void {
+    if (this.heroId === hero.id) return;
+    this.heroId = hero.id;
+    if (this.held) { this.pivot.remove(this.held.group); this.scene.remove(this.loose.group, this.heroMesh.group); }
+    this.held = weaponModel(hero); this.held.group.scale.setScalar(0.27); this.pivot.add(this.held.group);
+    this.loose = weaponModel(hero); this.heroMesh = heroModel(hero);
+    this.scene.add(this.loose.group, this.heroMesh.group);
+    this.gloves.forEach((g) => (g.material as THREE.MeshLambertMaterial).color.setHex(hero.color));
   }
 
   private buildWorld(): void {
@@ -118,11 +146,43 @@ export class View {
   react(events: readonly GameEvent[]): void {
     for (const e of events) {
       if (e.name === 'rip') this.ripTime = 0.35;
+      if (e.name === 'super') this.hoop(this.lastFeet, 7, e.color ?? 0xffffff);
       if (!e.at) continue;
+      if (e.name === 'blast') this.hoop(e.at, 13, e.color ?? 0xffffff);
+      if (e.name === 'bolt' && e.to) {
+        const b = this.bolts.reduce((x, y) => (y.life < x.life ? y : x));
+        b.life = 0.14; b.mesh.visible = true;
+        b.mesh.position.set((e.at.x + e.to.x) / 2, (e.at.y + e.to.y) / 2, (e.at.z + e.to.z) / 2);
+        b.mesh.lookAt(e.to.x, e.to.y, e.to.z);
+        b.mesh.scale.z = Math.hypot(e.at.x - e.to.x, e.at.y - e.to.y, e.at.z - e.to.z);
+        continue;
+      }
       const big = e.name === 'win' || (e.name === 'kill' && e.color === 0x4be08a);
-      const n = big ? 70 : e.name === 'kill' || e.name === 'recycled' ? 16 : e.name === 'stomp' ? 26 : 6;
+      const n = big ? 70 : e.name === 'kill' || e.name === 'recycled' ? 16 : e.name === 'stomp' ? 26 : e.name === 'blast' ? 50 : 6;
       this.burst(e.at.x, e.name === 'recycled' ? 0 : e.at.y, e.at.z, n, e.color ?? 0xffffff, big ? 18 : 9);
     }
+  }
+
+  private lastFeet = { x: 0, y: 0, z: 0 };
+  private hoop(at: { x: number; y: number; z: number }, size: number, color: number): void {
+    const r = this.rings.reduce((x, y) => (y.life < x.life ? y : x));
+    r.life = 0.45; r.mesh.visible = true; r.mesh.userData.size = size; r.color.color.setHex(color); r.mesh.position.set(at.x, at.y + 0.5, at.z);
+  }
+
+  /** Behind the right shoulder, moving closer when a key is in the way. */
+  private chase(g: Game): void {
+    const p = g.player, eye = g.eye(), d = lookDir(p.yaw, p.pitch), rx = Math.cos(p.yaw), rz = -Math.sin(p.yaw);
+    const at = { x: eye.x, y: eye.y, z: eye.z };
+    for (let i = 1; i <= 8; i++) {
+      const t = i / 8;
+      const next = { x: eye.x + (rx * 0.9 - d.x * 6.2) * t, y: eye.y + (1.5 - d.y * 6.2) * t, z: eye.z + (rz * 0.9 - d.z * 6.2) * t };
+      if (g.arena.onFloor(next.x, next.z)) next.y = Math.max(next.y, 0.5);
+      if (g.arena.solid(next)) break;
+      Object.assign(at, next);
+    }
+    this.camera.position.set(at.x, at.y, at.z);
+    // Aim at the same point as the weapon, so the crosshair is honest.
+    this.camera.lookAt(eye.x + d.x * 14, eye.y + d.y * 14, eye.z + d.z * 14);
   }
 
   private burst(x: number, y: number, z: number, n: number, color: number, speed: number): void {
@@ -138,20 +198,28 @@ export class View {
   draw(g: Game, clock: number, showcase: boolean): void {
     this.watchSpeed(performance.now());
     const p = g.player, cam = this.camera;
+    this.setHero(g.hero); this.lastFeet = { x: p.x, y: p.y, z: p.z };
     if (showcase) {
-      cam.position.set(Math.sin(clock * 0.12) * 30, 14, Math.cos(clock * 0.12) * 30); cam.lookAt(0, 0, 0);
+      cam.position.set(1 + Math.sin(clock * 0.4) * 0.5, 1.5, 0); cam.lookAt(1, 0.45, 5);
     } else {
       const s = g.shake * g.shake * 0.12, bob = p.grounded ? Math.sin(p.walk * 1.7) * 0.05 : 0, eye = g.eye();
-      cam.position.set(eye.x, eye.y + bob, eye.z);
-      cam.rotation.set(p.pitch + (Math.random() - 0.5) * s, p.yaw + (Math.random() - 0.5) * s, (Math.random() - 0.5) * s);
+      if (this.firstPerson) { cam.position.set(eye.x, eye.y + bob, eye.z); cam.rotation.set(p.pitch, p.yaw, 0); }
+      else this.chase(g);
+      cam.rotation.x += (Math.random() - 0.5) * s; cam.rotation.y += (Math.random() - 0.5) * s; cam.rotation.z += (Math.random() - 0.5) * s;
     }
-    const fov = p.dash > 0 && !showcase ? 92 : 78;
+    const fov = showcase ? 50 : p.dash > 0 ? 86 : this.firstPerson ? 78 : 70;
     if (Math.abs(cam.fov - fov) > 0.1) { cam.fov = lerp(cam.fov, fov, 0.25); cam.updateProjectionMatrix(); }
     KEYS.forEach((k, i) => { const h = g.arena.height(k); this.keyMeshes[i]!.position.set(k.x, h - k.h / 2 + 0.01, k.z); });
     this.decor.forEach((m, i) => { m.position.y += Math.sin(clock * 0.6 + i) * 0.006; });
     this.drawEnemies(g, clock);
     this.drawFlying(g, clock);
     this.drawHands(g, clock, showcase);
+    this.drawHero(g, clock, showcase);
+    for (const b of this.bolts) if (b.life > 0 && (b.life -= 1 / 60) <= 0) b.mesh.visible = false;
+    for (const r of this.rings) if (r.life > 0) {
+      r.life -= 1 / 60; r.mesh.visible = r.life > 0;
+      const t = 1 - r.life / 0.45; r.mesh.scale.setScalar(1 + r.mesh.userData.size * t); r.color.opacity = 1 - t;
+    }
     this.drawBits();
     this.renderer.render(this.scene, cam);
   }
@@ -170,6 +238,12 @@ export class View {
         this.helper.position.set(e.x, ground + 0.04, e.z); this.helper.rotation.set(0, 0, 0); this.helper.scale.set(s, 1, s);
         this.helper.updateMatrix(); this.shadows.setMatrixAt(n++, this.helper.matrix);
       }
+    }
+    const p = g.player, below = g.arena.ground(p.x, p.y, p.z);
+    if (n < 48 && Number.isFinite(below)) {
+      const s = 0.65 * clamp(1.2 - (p.y - below) * 0.06, 0.4, 1.2);
+      this.helper.position.set(p.x, below + 0.05, p.z); this.helper.rotation.set(0, 0, 0); this.helper.scale.set(s, 1, s);
+      this.helper.updateMatrix(); this.shadows.setMatrixAt(n++, this.helper.matrix);
     }
     this.shadows.count = n; this.shadows.instanceMatrix.needsUpdate = true;
     for (const [id, m] of this.enemies) if (!alive.has(id)) { this.scene.remove(m.group); this.enemies.delete(id); }
@@ -196,10 +270,10 @@ export class View {
       const w = g.shockwaves[i]; m.visible = !!w;
       if (w) { m.position.set(w.x, 0.3, w.z); m.scale.set(w.r, w.r, 8); }
     });
-    const b = g.bar, len = barLength(g.player.hp);
+    const b = g.bar, len = g.reach;
     this.loose.group.visible = b.state === 'thrown';
     if (b.state === 'thrown') {
-      this.loose.setLook(len, g.player.hp, b.charged);
+      this.loose.setLook(len, g.health, b.charged);
       const a = b.age * 26, half = len / 2;
       // Spin flat around the middle of the bar.
       this.loose.group.rotation.set(Math.PI / 2, 0, a);
@@ -209,25 +283,53 @@ export class View {
 
   private drawHands(g: Game, clock: number, showcase: boolean): void {
     const b = g.bar, p = g.player;
-    this.hands.visible = !showcase && !g.over;
+    this.hands.visible = this.firstPerson && !showcase && !g.over;
     this.ripTime = Math.max(0, this.ripTime - 1 / 60);
     this.hands.position.set(Math.sin(p.walk * 0.85) * 0.02, Math.abs(Math.sin(p.walk * 0.85)) * 0.02, 0);
     this.pivot.visible = b.state === 'held';
     const [left, right] = this.gloves as [THREE.Mesh, THREE.Mesh];
     left.position.set(-0.42, -0.4, -0.7);
     if (b.state !== 'held') { right.position.set(0.42, b.state === 'thrown' ? -0.2 : -0.4, -0.7); return; }
-    this.held.setLook(barLength(p.hp), p.hp, b.charged);
-    // `side` is the swing in progress, or the last one, so the bat rests where it stopped.
-    const s = b.side;
-    let t = 1;
-    if (b.swing >= 0) { const k = clamp(b.swing / swingTime(p.hp), 0, 1); t = k < 0.15 ? -k * 0.8 : 1 - Math.pow(1 - (k - 0.15) / 0.85, 3); }
-    const swinging = b.swing >= 0 ? Math.sin(clamp(t, 0, 1) * Math.PI) : 0;
-    const across = lerp(-1, 1, t) * s;
+    this.held.setLook(g.reach, g.health, b.charged);
+    const { across, swinging } = this.swingPose(g);
     this.pivot.position.set(across * 0.42, -0.4 + swinging * 0.16, -0.68);
     this.pivot.rotation.set(0, -across * 0.95, 0);
     this.held.group.rotation.set(-0.35 - swinging * 1.05, 0, -across * 0.32);
     if (this.ripTime > 0) { const r = this.ripTime / 0.35; this.pivot.position.y -= r * 0.25; this.held.group.rotation.x += Math.sin(clock * 60) * 0.2 * r; }
     right.position.copy(this.pivot.position); right.position.y += 0.02;
+  }
+
+  /** Where the weapon is: `across` runs from -1 (right) to 1 (left), `swinging` peaks mid-swing. */
+  private swingPose(g: Game): { across: number; swinging: number } {
+    const b = g.bar;
+    // `side` is the current swing or the last one, so the weapon rests where it stopped.
+    let t = 1;
+    if (b.swing >= 0) { const k = clamp(b.swing / g.swingLength, 0, 1); t = k < 0.15 ? -k * 0.8 : 1 - Math.pow(1 - (k - 0.15) / 0.85, 3); }
+    return { across: lerp(-1, 1, t) * b.side, swinging: b.swing >= 0 ? Math.sin(clamp(t, 0, 1) * Math.PI) : 0 };
+  }
+
+  private drawHero(g: Game, clock: number, showcase: boolean): void {
+    const p = g.player, b = g.bar, m = this.heroMesh, [left, right] = m.hands;
+    m.group.visible = showcase || (!this.firstPerson && !g.over && !(p.safe > 0 && g.superLeft <= 0 && p.dash <= 0 && g.time > 1.2 && Math.sin(clock * 40) > 0.3));
+    m.group.position.set(p.x, p.y, p.z);
+    m.group.rotation.y = p.yaw;
+    const spin = g.superLeft > 0 && g.hero.id === 'pix';
+    m.body.rotation.y = spin ? clock * 22 : 0;
+    const run = p.grounded ? Math.min(1, Math.hypot(p.vx, p.vz) / 6) : 0, step = p.walk * 1.7;
+    m.body.position.y = showcase ? Math.sin(clock * 3) * 0.04 : Math.abs(Math.sin(step)) * 0.12 * run;
+    m.body.rotation.x = showcase ? 0 : p.dash > 0 ? -0.5 : -0.12 * run;
+    m.feet.forEach((f, i) => { f.position.z = Math.sin(step + i * Math.PI) * 0.32 * run; f.position.y = 0.1 + Math.max(0, Math.cos(step + i * Math.PI)) * 0.15 * run + (p.grounded ? 0 : 0.1); });
+    const armed = showcase || b.state === 'held', x = g.hero.id === 'buffer' ? 0.75 : 0.6;
+    m.pivot.visible = armed;
+    left.position.set(-x, 0.62 + Math.sin(step) * 0.08 * run, -0.05); right.position.set(x, b.state === 'thrown' ? 1.1 : 0.62, b.state === 'thrown' ? -0.4 : -0.05);
+    if (!armed) return;
+    m.weapon.setLook(showcase ? 1.7 : spin ? 5.5 : g.reach * 0.8, showcase ? 100 : g.health, b.charged || spin);
+    if (showcase) { m.pivot.position.set(x + 0.05, 0.62, -0.15); m.pivot.rotation.set(0, 0, 0); m.weapon.group.rotation.set(-0.1, 0, -0.15); return; }
+    const { across, swinging } = this.swingPose(g);
+    m.pivot.position.set(across * x, 0.7 + swinging * 0.15, -0.15 - swinging * 0.5);
+    m.pivot.rotation.set(0, -across * 1.2, 0);
+    m.weapon.group.rotation.set(spin ? -1.5 : -0.25 - swinging * 1.2, 0, -across * 0.35);
+    (across > 0 ? right : left).position.copy(m.pivot.position);
   }
 
   private drawBits(): void {

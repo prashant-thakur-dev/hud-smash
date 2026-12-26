@@ -2,7 +2,7 @@
 
 **Hook:** the game fights you, and your only weapons are the things on your screen.
 
-**Format:** 3D, first person. The HUD is stuck to your own view, so you tear your weapons off it.
+**Format:** 3D, third person by default with first person on V. The HUD is stuck to your own view, so you tear your weapons off it.
 
 ## Goals
 - A full run takes 10-15 minutes. Easy to learn: move, jump, dash, smash, throw.
@@ -40,3 +40,7 @@
 ## Feedback log
 - Before Stage 1: 3 minutes is too short; wants 10-15 minutes, publishable, achievements, score comparison for 4 players.
 - 2D version: rejected. Wants 3D and first person, and clicking the health bar did nothing. Now one click anywhere rips it off.
+- First 3D version: smashing is fun, runs smoothly, likes all three attacks. Reached wave 4, not the boss. Asked for: visible enemies near the feet, a superpower, 5-6 characters with unique powers, real-looking weapons, and working A/S/D/R.
+  - Done: third-person camera, danger arrows, six heroes in `src/data/heroes.ts`, easier waves and boss, retry from the wave you lost on.
+  - A/S/D/R bug: reproduced by swallowing those keys before the page sees them, as shortcut extensions do. Keys are now read in the capture phase, with arrow keys as a backup.
+- Later: unlock heroes through achievements (all are open for now, for testing).
