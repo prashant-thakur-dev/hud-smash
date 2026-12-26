@@ -13,6 +13,11 @@ const popupFaces = [0, 1, 2, 3].map((i) => ({
 const startFace = { calm: mat({ map: tex.startTexture(false) }), angry: mat({ map: tex.startTexture(true) }) };
 const startSide = { calm: mat({ color: 0x229a55 }), angry: mat({ color: 0xc93a22 }) };
 
+const thiefFace = mat({ map: tex.thiefTexture() }), clockFace = { calm: mat({ map: tex.clockTexture(false) }), hot: mat({ map: tex.clockTexture(true) }) };
+const amber = mat({ color: 0xffc23d }), sack = mat({ color: 0x8a5a35 }), lime = mat({ color: 0xb8f04c });
+const plate = { calm: mat({ map: tex.highScoreTexture(false) }), angry: mat({ map: tex.highScoreTexture(true) }) };
+const load = { calm: mat({ map: tex.loaderTexture(false) }), angry: mat({ map: tex.loaderTexture(true) }) };
+const cube = new THREE.BoxGeometry(1, 1, 1);
 const ball = new THREE.SphereGeometry(0.65, 14, 10);
 const disc = new THREE.CircleGeometry(0.5, 18);
 const foot = new THREE.BoxGeometry(0.24, 0.2, 0.36);
@@ -44,6 +49,21 @@ export function enemyModel(e: Enemy): Model {
     face = add(ring, purple);
     for (let i = 0; i < 4; i++) { const d = new THREE.Mesh(dot, white); d.position.set(Math.cos(i * 1.57) * 0.72, Math.sin(i * 1.57) * 0.72, 0.1); face.add(d); }
     add(eye, white); add(dot, ink, 0, 0, 0.3);
+  } else if (e.kind === 'thief') {
+    const b = add(ball, amber); b.scale.setScalar(0.92);
+    face = add(disc, thiefFace, 0, 0.02, 0.6); addFeet(0.26, -0.52);
+    const bag = add(ball, sack, 0, 0.3, -0.65); bag.name = 'bag';
+  } else if (e.kind === 'bomber') {
+    add(ball, ink);
+    face = add(disc, clockFace.calm, 0, 0, 0.64); addFeet(0.28, -0.6);
+    for (const s of [-1, 1]) add(dot, amber, s * 0.38, 0.62, 0).scale.setScalar(1.5);
+  } else if (e.boss === 'highscore') {
+    face = add(cube, [amber, amber, amber, amber, plate.calm, amber]); face.scale.set(6.2, 4.6, 0.9);
+    for (const s of [-1, 0, 1]) add(cube, amber, s * 1.6, 2.7 + (s ? 0 : 0.3), 0).scale.set(0.8, s ? 0.9 : 1.5, 0.8);
+  } else if (e.boss === 'loader') {
+    face = add(cube, [lime, lime, lime, lime, load.calm, lime], 0, 0.2); face.scale.set(2.8, 2.8, 2.8);
+    const blade = add(cube, white, 0, -1.95); blade.scale.set(11, 0.8, 0.8); blade.name = 'blade';
+    const glow = add(cube, pink, 0, -1.95); glow.scale.set(10.6, 0.5, 0.9); glow.name = 'blade';
   } else {
     face = add(bossBox, [startSide.calm, startSide.calm, startSide.calm, startSide.calm, startFace.calm, startSide.calm]);
     addFeet(1.7, -2.1, 5);
@@ -67,6 +87,17 @@ export function dressEnemy(m: Model, e: Enemy, time: number, frozen: boolean): v
   else if (e.kind === 'popup') {
     const set = popupFaces[Math.floor(e.variant * 4) % 4]!;
     (face.material as THREE.Material[])[4] = angry ? set.angry : e.mode === 'tired' ? set.tired : set.calm;
+  } else if (e.kind === 'thief') m.body.children.forEach((c) => { if (c.name === 'bag') c.scale.setScalar(e.loot > 0 ? 1.15 : 0.4); });
+  else if (e.kind === 'bomber') {
+    const lit = e.mode === 'windup' || e.mode === 'batted';
+    face.material = lit && Math.sin(time * 40) > 0 ? clockFace.hot : clockFace.calm;
+    if (e.mode === 'batted') m.body.rotation.x = time * 18;
+  } else if (e.boss === 'highscore' || e.boss === 'loader') {
+    const set = e.boss === 'loader' ? load : plate;
+    (face.material as THREE.Material[])[4] = e.hp < e.maxHp / 2 ? set.angry : set.calm;
+    // The blade turns on its own, so the face can keep watching you.
+    m.body.children.forEach((c) => { if (c.name === 'blade') c.rotation.y = -e.spin - e.yaw; });
+    if (e.boss === 'loader') { m.body.scale.set(1, 1, 1); m.body.rotation.set(0, 0, 0); }
   } else if (e.kind === 'spinner') { if (!frozen) face.rotation.z = time * 5; }
   else {
     const k = e.hp < e.maxHp / 2 ? 'angry' : 'calm', mats = face.material as THREE.Material[];
@@ -80,6 +111,7 @@ const digitMats = Array.from({ length: 10 }, (_, i) => new THREE.MeshBasicMateri
 export const digitModel = (n: number) => new THREE.Mesh(digitGeo, digitMats[n]!);
 
 const shotGeo = new THREE.IcosahedronGeometry(0.35, 1), gold = new THREE.MeshBasicMaterial({ color: 0xffe14d });
+export const bombModel = () => { const b = new THREE.Mesh(ball, ink), f = new THREE.Mesh(disc, clockFace.hot); b.scale.setScalar(0.75); f.position.z = 0.64; b.add(f); return b; };
 export const shotModel = () => new THREE.Mesh(shotGeo, pink);
 export const goldShot = (m: THREE.Mesh) => { m.material = gold; };
 

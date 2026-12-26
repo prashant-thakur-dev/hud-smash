@@ -25,16 +25,19 @@ export const ENEMY = {
   badge: { r: 0.65, hp: 2, speed: 3.7, damage: 7, score: 100 },
   popup: { r: 1.15, hp: 7, speed: 2.5, damage: 13, score: 300 },
   spinner: { r: 0.8, hp: 2, speed: 3.3, damage: 7, score: 200 },
+  thief: { r: 0.6, hp: 2, speed: 5, damage: 6, score: 250 },
+  bomber: { r: 0.7, hp: 1, speed: 3.6, damage: 13, score: 200 },
   boss: { r: 2.7, hp: 55, speed: 0, damage: 14, score: 5000 },
   chargeSpeed: 15, windup: 0.95, bumpSpeed: 8, bumpDamage: 2,
+  steal: 500, fleeTime: 8, fuse: 0.95, blastRadius: 4.6, blastDamage: 5,
   shotSpeed: 9.5, shotDamage: 7, shockDamage: 11, reflectSpeed: 30, reflectDamage: 4,
 };
 
 /** Superpower charge per enemy, out of 100. */
-export const SUPER = { badge: 10, popup: 18, spinner: 14, boss: 0, bossHit: 3 };
+export const SUPER = { badge: 10, popup: 18, spinner: 14, thief: 14, bomber: 12, boss: 0, bossHit: 3 };
 
-/** Badges, popups and spinners per wave. The boss follows the last one. */
-export const WAVES = [[5, 0, 0], [7, 1, 0], [8, 2, 2], [9, 3, 2], [11, 3, 3]] as const;
-
-/** Score needed for each rank on World 1. */
-export const RANKS = [['S', 45000], ['A', 32000], ['B', 20000], ['C', 10000], ['D', 0]] as const;
+/** Waves before the boss, in every world. */
+export const WAVE_COUNT = 5;
+/** The timer, thrown as a bomb. Found from World 2 on. */
+export const BOMB = { cooldown: 9, fuse: 1.4, speed: 17, radius: 6, damage: 5, knock: 20 };
+export const SWEEPER = { length: 12, speed: 0.75, height: 0.75, damage: 9 };

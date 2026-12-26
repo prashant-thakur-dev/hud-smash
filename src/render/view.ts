@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { clamp, lerp, lookDir } from '../core/math.ts';
-import { ARENA_HALF } from '../data/tuning.ts';
+import { ARENA_HALF, SWEEPER } from '../data/tuning.ts';
+import type { World } from '../data/worlds.ts';
 import { HEROES, type Hero } from '../data/heroes.ts';
 import type { Game, GameEvent } from '../systems/game.ts';
-import { KEYS, PADS } from '../world/arena.ts';
 import { heroModel, weaponModel, type HeroModel, type Weapon } from './heroes.ts';
 import * as models from './models.ts';
-import { floorTexture, keyTexture, windowTexture } from './textures.ts';
+import { decorTexture, floorTexture, keyTexture } from './textures.ts';
 
 const MAX_BITS = 160;
 interface Bit { x: number; y: number; z: number; vx: number; vy: number; vz: number; life: number; size: number }
@@ -16,7 +16,10 @@ export class View {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(78, 1, 0.05, 220);
-  private keyMeshes: THREE.Mesh[] = [];
+  private level = new THREE.Group();
+  private worldId = 0;
+  private blockMeshes: THREE.Mesh[] = [];
+  private beam: THREE.Mesh | undefined;
   private decor: THREE.Mesh[] = [];
   private enemies = new Map<number, models.Model>();
   private flying = new Map<number, THREE.Mesh>();
@@ -51,7 +54,8 @@ export class View {
     const sun = new THREE.DirectionalLight(0xfff2d0, 1.9); sun.position.set(8, 20, 12); this.scene.add(sun);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
-    this.buildWorld();
+    this.scene.add(this.level);
+    this.buildStars();
 
     const shadowGeo = new THREE.CircleGeometry(1, 16); shadowGeo.rotateX(-Math.PI / 2);
     this.shadows = new THREE.InstancedMesh(shadowGeo, new THREE.MeshBasicMaterial({ color: 0x14102b, transparent: true, opacity: 0.4, depthWrite: false }), 48);
@@ -89,44 +93,55 @@ export class View {
     this.gloves.forEach((g) => (g.material as THREE.MeshLambertMaterial).color.setHex(hero.color));
   }
 
-  private buildWorld(): void {
-    const size = ARENA_HALF * 2, map = floorTexture();
-    map.wrapS = map.wrapT = THREE.RepeatWrapping; map.repeat.set(5.25, 5.25); map.anisotropy = 4;
-    const top = new THREE.MeshLambertMaterial({ map }), side = new THREE.MeshLambertMaterial({ color: 0x5b45c9 });
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(size, 3, size), [side, side, top, side, side, side]);
-    floor.position.y = -1.5; this.scene.add(floor);
-    // A bright rim shows where the floor ends.
-    const rim = new THREE.MeshBasicMaterial({ color: 0xff5cf0 });
-    for (const s of [-1, 1]) {
-      const a = new THREE.Mesh(new THREE.BoxGeometry(size + 0.4, 0.16, 0.3), rim); a.position.set(0, 0.02, s * ARENA_HALF);
-      const b = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.16, size + 0.4), rim); b.position.set(s * ARENA_HALF, 0.02, 0);
-      this.scene.add(a, b);
-    }
-    const keySide = new THREE.MeshLambertMaterial({ color: 0xa598e8 });
-    for (const k of KEYS) {
-      const face = new THREE.MeshLambertMaterial({ map: keyTexture(k.label, k.w, k.d) });
-      const m = new THREE.Mesh(new THREE.BoxGeometry(k.w, k.h, k.d), [keySide, keySide, face, keySide, keySide, keySide]);
-      this.keyMeshes.push(m); this.scene.add(m);
-    }
-    for (const p of PADS) {
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(p.r, p.r * 1.1, 0.16, 20), new THREE.MeshBasicMaterial({ color: 0x3df5e0 }));
-      m.position.set(p.x, 0.08, p.z); this.scene.add(m);
-    }
+  private buildStars(): void {
     const spots: number[] = [];
     for (let i = 0; i < 260; i++) {
       const a = Math.random() * 6.28, up = Math.random() * 1.7 - 0.6;
       spots.push(Math.cos(a) * Math.cos(up) * 140, Math.sin(up) * 140, Math.sin(a) * Math.cos(up) * 140);
     }
     const stars = new THREE.BufferGeometry(); stars.setAttribute('position', new THREE.Float32BufferAttribute(spots, 3));
-    this.scene.add(new THREE.Points(stars, new THREE.PointsMaterial({ color: 0xcfc6ff, size: 3, sizeAttenuation: false, fog: false })));
-    // Lost windows drifting around the arena.
-    const pane = new THREE.BoxGeometry(12, 8.2, 0.5), edge = new THREE.MeshLambertMaterial({ color: 0x8f7bff });
-    for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2 + 0.2, d = 48 + (i % 3) * 14, front = new THREE.MeshLambertMaterial({ map: windowTexture(i) });
-      const m = new THREE.Mesh(pane, [edge, edge, edge, edge, front, edge]);
-      m.position.set(Math.cos(a) * d, ((i * 37) % 30) - 5, Math.sin(a) * d); m.lookAt(0, 4, 0);
-      this.decor.push(m); this.scene.add(m);
+    this.scene.add(new THREE.Points(stars, new THREE.PointsMaterial({ color: 0xfff0ff, size: 3, sizeAttenuation: false, fog: false })));
+  }
+
+  /** Swaps the whole level. Old textures are freed so switching worlds never piles up memory. */
+  private setWorld(w: World): void {
+    if (this.worldId === w.id) return;
+    this.worldId = w.id;
+    this.level.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      o.geometry.dispose();
+      for (const m of [o.material].flat() as THREE.MeshLambertMaterial[]) { m.map?.dispose(); m.dispose(); }
+    });
+    this.level.clear(); this.blockMeshes = []; this.decor = [];
+    const { look } = w, size = ARENA_HALF * 2, lambert = (color: number) => new THREE.MeshLambertMaterial({ color });
+    const add = (geo: THREE.BufferGeometry, m: THREE.Material | THREE.Material[], x: number, y: number, z: number) => {
+      const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); this.level.add(o); return o;
+    };
+    (this.scene.background as THREE.Color).setHex(look.sky); this.scene.fog!.color.setHex(look.sky);
+    const map = floorTexture(look.tileA, look.tileB, look.line);
+    map.wrapS = map.wrapT = THREE.RepeatWrapping; map.repeat.set(5.25, 5.25); map.anisotropy = 4;
+    const side = lambert(look.side);
+    add(new THREE.BoxGeometry(size, 3, size), [side, side, new THREE.MeshLambertMaterial({ map }), side, side, side], 0, -1.5, 0);
+    // A bright rim shows where the floor ends.
+    const rim = new THREE.MeshBasicMaterial({ color: look.rim });
+    for (const s of [-1, 1]) {
+      add(new THREE.BoxGeometry(size + 0.4, 0.16, 0.3), rim, 0, 0.02, s * ARENA_HALF);
+      add(new THREE.BoxGeometry(0.3, 0.16, size + 0.4), rim, s * ARENA_HALF, 0.02, 0);
     }
+    const blockSide = lambert(look.block);
+    for (const k of w.blocks) {
+      const top = new THREE.MeshLambertMaterial({ map: keyTexture(k.label, k.w, k.d, look.top, look.ink) });
+      this.blockMeshes.push(add(new THREE.BoxGeometry(k.w, k.h, k.d), [blockSide, blockSide, top, blockSide, blockSide, blockSide], k.x, 0, k.z));
+    }
+    for (const p of w.pads) add(new THREE.CylinderGeometry(p.r, p.r * 1.1, 0.16, 20), new THREE.MeshBasicMaterial({ color: look.pad }), p.x, 0.08, p.z);
+    const edge = lambert(look.block);
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + 0.2, d = 48 + (i % 3) * 14, front = new THREE.MeshLambertMaterial({ map: decorTexture(w.id, i) });
+      const m = add(new THREE.BoxGeometry(12, 8.2, 0.5), [edge, edge, edge, edge, front, edge], Math.cos(a) * d, ((i * 37) % 30) - 5, Math.sin(a) * d);
+      m.lookAt(0, 4, 0); this.decor.push(m);
+    }
+    this.beam = undefined;
+    if (w.sweeper) this.beam = add(new THREE.BoxGeometry(SWEEPER.length * 2, 0.5, 0.45), new THREE.MeshBasicMaterial({ color: 0xff5cf0 }), 0, 0.35, 0);
   }
 
   private resize(): void {
@@ -198,7 +213,7 @@ export class View {
   draw(g: Game, clock: number, showcase: boolean): void {
     this.watchSpeed(performance.now());
     const p = g.player, cam = this.camera;
-    this.setHero(g.hero); this.lastFeet = { x: p.x, y: p.y, z: p.z };
+    this.setHero(g.hero); this.setWorld(g.world); this.lastFeet = { x: p.x, y: p.y, z: p.z };
     if (showcase) {
       cam.position.set(1 + Math.sin(clock * 0.4) * 0.5, 1.5, 0); cam.lookAt(1, 0.45, 5);
     } else {
@@ -209,7 +224,8 @@ export class View {
     }
     const fov = showcase ? 50 : p.dash > 0 ? 86 : this.firstPerson ? 78 : 70;
     if (Math.abs(cam.fov - fov) > 0.1) { cam.fov = lerp(cam.fov, fov, 0.25); cam.updateProjectionMatrix(); }
-    KEYS.forEach((k, i) => { const h = g.arena.height(k); this.keyMeshes[i]!.position.set(k.x, h - k.h / 2 + 0.01, k.z); });
+    if (this.beam) { this.beam.visible = g.wave > 0 && g.arena.sink === 0; this.beam.rotation.y = -g.sweep; }
+    g.world.blocks.forEach((k, i) => { const h = g.arena.height(k); this.blockMeshes[i]!.position.set(k.x, h - k.h / 2 + 0.01, k.z); });
     this.decor.forEach((m, i) => { m.position.y += Math.sin(clock * 0.6 + i) * 0.006; });
     this.drawEnemies(g, clock);
     this.drawFlying(g, clock);
@@ -259,6 +275,7 @@ export class View {
       return m;
     };
     for (const d of g.digits) place(d.id, () => models.digitModel(d.digit), d).quaternion.copy(this.camera.quaternion);
+    for (const b of g.bombs) place(b.id, models.bombModel, b).rotation.set(0, clock * 9, clock * 7);
     for (const s of g.shots) {
       const m = place(s.id, models.shotModel, s);
       m.rotation.set(clock * 6, clock * 5, 0);

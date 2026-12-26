@@ -5,12 +5,12 @@ export interface Intent {
   /** Camera turn in radians. */
   turn: number; tilt: number;
   jump: boolean; dash: boolean;
-  swing: boolean; superPower: boolean; throwIt: boolean; shoot: boolean; freeze: boolean; heal: boolean;
+  swing: boolean; superPower: boolean; throwIt: boolean; shoot: boolean; bomb: boolean; freeze: boolean; heal: boolean;
 }
 
 export const idle = (): Intent => ({
   forward: 0, right: 0, turn: 0, tilt: 0, jump: false, dash: false,
-  swing: false, superPower: false, throwIt: false, shoot: false, freeze: false, heal: false,
+  swing: false, superPower: false, throwIt: false, shoot: false, bomb: false, freeze: false, heal: false,
 });
 
 const PREVENT = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Enter', 'Tab']);
@@ -55,7 +55,7 @@ export class Input {
       tilt: -this.my * this.sensitivity,
       jump: this.hit('Space'), dash: this.hit('ShiftLeft', 'ShiftRight'),
       swing: on('Mouse0') === 1 || on('KeyJ') === 1, throwIt: this.hit('Mouse2', 'KeyK'),
-      shoot: on('KeyQ') === 1, freeze: this.hit('KeyE'), heal: this.hit('KeyR', 'KeyT'),
+      shoot: on('KeyQ') === 1, freeze: this.hit('KeyE'), bomb: this.hit('KeyG'), heal: this.hit('KeyR', 'KeyT'),
       superPower: this.hit('KeyC', 'KeyX', 'Mouse1'),
     };
   }

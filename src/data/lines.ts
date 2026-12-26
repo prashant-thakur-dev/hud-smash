@@ -12,6 +12,13 @@ export const LINES = {
   hurt: ['Ha! Got a piece of it!', 'That looked expensive.'],
   fall: ['The floor was right THERE.', 'Mind the edge. Too late.'],
   boss: ['Fine. You want to START something?!'],
+  thief: ['Ha! My thieves are faster than you.', 'Your points look better on them.'],
+  bomb: ['That was my TIMER! What time is it now?!', 'Do NOT throw the clock!'],
+  stuck: ['Nope! Stuck at 99%. Classic.'],
+  bossScore: ['Nobody beats THE HIGH SCORE. Nobody!'],
+  bossLoad: ['Please wait while I DESTROY you.'],
+  winScore: ['Fine. New record. Do not let it go to your head.'],
+  winLoad: ['100%. It actually finished?! That NEVER happens!'],
   win: ['You broke my START button. How will anyone play now?'],
   over: ['You broke my screen AND lost.', 'I would show your health, but there is none.', 'Skill issue detected.'],
 } as const;

@@ -10,6 +10,8 @@ export class Sound {
   muted = false;
   /** 0 calm, 1 fighting, 2 boss. */
   energy = 0;
+  /** Each world plays in its own key. */
+  key = 0;
   private ctx: AudioContext | null = null;
   private out!: GainNode;
   private noise!: AudioBuffer;
@@ -36,7 +38,7 @@ export class Sound {
     if (this.nextAt < now) this.nextAt = now + 0.03;
     while (this.nextAt < now + 0.12) {
       const i = this.step++, at = this.nextAt - now, beat = i % 16;
-      const shift = this.energy === 2 ? 3 : 0;
+      const shift = this.key + (this.energy === 2 ? 3 : 0);
       if (beat % 4 === 0) this.tone('sine', 140, 42, 0.14, 0.75, at);
       if (this.energy > 0 && beat % 8 === 4) this.hiss(0.12, 1700, 0.35, at);
       if (beat % 2 === 0) this.hiss(0.03, 7500, 0.12, at);
@@ -79,6 +81,8 @@ export class Sound {
       case 'super': this.tone('sawtooth', 90, 1100, 0.5, 0.5); this.hiss(0.5, 1400, 0.7); break;
       case 'blast': this.tone('sine', 150, 24, 0.7, 1); this.hiss(0.6, 500, 1); break;
       case 'bolt': this.hiss(0.15, 4200, 0.7); this.tone('sawtooth', 1500, 90, 0.12, 0.35); break;
+      case 'steal': notes([700, 520, 390], 0.06, 0.3); break;
+      case 'fuse': this.tone('square', 1500, 1500, 0.05, 0.25); this.tone('square', 1500, 1500, 0.05, 0.25, 0.12); break;
       case 'wave': notes([330, 440, 554, 660], 0.08); break;
       case 'boss': notes([220, 208, 196, 110], 0.18, 0.4); break;
       case 'win': notes([523, 659, 784, 1047, 784, 1047], 0.12, 0.3); break;

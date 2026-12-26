@@ -1,25 +1,28 @@
 import { clamp, dist3, lerp, lookDir, type Vec3 } from '../core/math.ts';
 import type { Intent } from '../core/input.ts';
-import { BAR, COMBO, ENEMY, FREEZE, GRAVITY, GUN, PLAYER, RANKS, SUPER } from '../data/tuning.ts';
+import { BAR, BOMB, COMBO, ENEMY, FREEZE, GRAVITY, GUN, PLAYER, SUPER, SWEEPER } from '../data/tuning.ts';
 import { LINES, type LineKey } from '../data/lines.ts';
 import { HEROES, type Hero } from '../data/heroes.ts';
 import { centre, makeEnemy, type Enemy } from '../entities/enemy.ts';
 import { barDamage, barLength, hpFrac, makeBar, makePlayer, swingTime } from '../entities/player.ts';
-import { Arena, PADS } from '../world/arena.ts';
+import { WORLDS, type World } from '../data/worlds.ts';
+import { Arena } from '../world/arena.ts';
 import { BOSS_WAVE, buildWave, type Spawn } from './waves.ts';
 
 export type EventName = 'rip' | 'dock' | 'swing' | 'hit' | 'kill' | 'slam' | 'throw' | 'catch' | 'hurt' | 'dash' | 'jump'
   | 'pad' | 'wave' | 'boss' | 'over' | 'win' | 'charge' | 'shoot' | 'empty' | 'freeze' | 'unfreeze' | 'recycled' | 'reflect'
-  | 'stomp' | 'ready' | 'super' | 'blast' | 'bolt' | 'enemyshot' | 'fall';
+  | 'stomp' | 'ready' | 'super' | 'blast' | 'bolt' | 'steal' | 'fuse' | 'enemyshot' | 'fall';
 /** Things that happened, for the sound, drawing and HUD code to react to. */
 export interface GameEvent { name: EventName; at?: Vec3; color?: number; text?: string; to?: Vec3 }
 
 export interface Digit extends Vec3 { id: number; vx: number; vy: number; vz: number; life: number; digit: number }
 export interface Shot extends Vec3 { id: number; vx: number; vy: number; vz: number; life: number; mine: boolean }
+export interface Bomb extends Vec3 { id: number; vx: number; vy: number; vz: number; life: number }
+export interface RunOptions { world?: World; wave?: number; score?: number; startScore?: number; used?: Iterable<string>; continued?: boolean }
 export interface Wave { x: number; z: number; r: number; hit: boolean }
 
-const COLORS = { badge: 0xff4d6d, popup: 0x5aa9ff, spinner: 0xc77dff, boss: 0x4be08a } as const;
-const TUTORIAL = ['rip', 'smash', 'throw', 'shoot', 'freeze'] as const;
+const COLORS = { badge: 0xff4d6d, popup: 0x5aa9ff, spinner: 0xc77dff, thief: 0xffc23d, bomber: 0xff8c42, boss: 0x4be08a } as const;
+const TUTORIAL = ['rip', 'smash', 'throw', 'shoot', 'freeze', 'bomb'] as const;
 const SUPER_TIME = { pix: 4, lagg: 6, buffer: 3, bit: 4, cache: 1.5, wifi: 1.8 } as const;
 
 /** All the rules. Knows nothing about the screen or speakers, so it can run in a test. */
@@ -28,13 +31,20 @@ export class Game {
   readonly hero: Hero;
   /** True after using a second chance. */
   readonly continued: boolean;
-  arena = new Arena();
+  readonly world: World;
+  /** Score when this world began. */
+  readonly startScore: number;
+  arena: Arena;
   player;
   bar = makeBar();
   enemies: Enemy[] = [];
   digits: Digit[] = [];
   shots: Shot[] = [];
   shockwaves: Wave[] = [];
+  bombs: Bomb[] = [];
+  bombCd = 0;
+  /** Angle of World 3's beam. */
+  sweep = 0;
   events: GameEvent[] = [];
   score = 0; combo = 0; comboTime = 0; bestCombo = 0; kills = 0; recycled = 0;
   wave = 0; time = 0;
@@ -55,13 +65,16 @@ export class Game {
   private nextId = 1;
   private pulse = 0;
 
-  /** `wave` and `score` continue an earlier run after losing. */
-  constructor(seed: number, hero: Hero = HEROES[0]!, wave = 1, score = 0) {
-    this.seed = seed; this.hero = hero; this.continued = wave > 1;
+  /** The options carry a run into the next world, or continue it after losing. */
+  constructor(seed: number, hero: Hero = HEROES[0]!, options: RunOptions = {}) {
+    const { world = WORLDS[0]!, wave = 1, score = 0, startScore = score, used = [], continued = false } = options;
+    this.seed = seed; this.hero = hero; this.continued = continued || wave > 1;
+    this.world = world; this.arena = new Arena(world); this.startScore = startScore;
+    this.used = new Set(used);
     this.player = makePlayer(hero.hp);
     this.wave = wave - 1; this.score = score;
-    if (this.continued) { this.power = 100; for (const t of TUTORIAL) this.used.add(t); }
-    this.say('start');
+    if (wave > 1) this.power = 100;
+    if (world.tip) { this.line = world.tip; this.lineTime = 6; } else this.say('start');
   }
 
   /** Health as a percentage. */
@@ -70,13 +83,16 @@ export class Game {
   get swingLength(): number { return swingTime(this.health) * this.hero.swing; }
 
   get mult(): number { return Math.min(COMBO.maxMult, 1 + Math.floor(this.combo / COMBO.step)); }
-  get rank(): string { return RANKS.find(([, need]) => this.score >= need)![0]; }
+  /** Points earned in this world alone. */
+  get worldScore(): number { return Math.max(0, this.score - this.startScore); }
+  get rank(): string { const i = this.world.ranks.findIndex((need) => this.worldScore >= need); return 'SABC'[i] ?? 'D'; }
+  get hasBomb(): boolean { return this.world.id > 1; }
   get boss(): Enemy | undefined { return this.enemies.find((e) => e.kind === 'boss'); }
   /** The next control the player has not tried yet. */
   get lesson(): string | undefined {
     if (this.bar.state === 'docked' && this.health > 60) return 'rip';
     if (this.power >= 100 && !this.used.has('super')) return 'super';
-    return TUTORIAL.find((t) => !this.used.has(t) && (t !== 'shoot' || this.score >= 200));
+    return TUTORIAL.find((t) => !this.used.has(t) && (t !== 'shoot' || this.score >= 200) && (t !== 'bomb' || this.hasBomb));
   }
   eye(): Vec3 { const p = this.player; return { x: p.x, y: p.y + PLAYER.eye, z: p.z }; }
 
@@ -92,6 +108,7 @@ export class Game {
     if (input.heal) this.dock();
     if (input.throwIt) this.throwBar();
     if (input.freeze) this.freeze();
+    if (input.bomb) this.throwBomb();
     if (input.dash) this.dash(input);
     if (input.jump) this.jump();
     if (input.superPower) this.startSuper();
@@ -105,6 +122,7 @@ export class Game {
     this.updateThrown(dt);
     this.updateGun(dt, input.shoot);
     this.updateSuper(dt);
+    this.updateBombs(dt);
     if (this.frozen > 0) {
       if ((this.frozen -= dt) <= 0) { this.frozen = 0; this.emit('unfreeze'); }
       for (const e of this.enemies) e.flash = Math.max(0, e.flash - dt);
@@ -112,6 +130,7 @@ export class Game {
       this.updateEnemies(dt);
       this.updateShots(dt);
       this.updateShockwaves(dt);
+      this.updateSweeper(dt);
     }
     this.enemies = this.enemies.filter((e) => !(e.mode === 'dying' && e.timer <= 0));
     this.updateWaves(dt);
@@ -168,7 +187,7 @@ export class Game {
     if (p.grounded) {
       p.y = ground; p.vy = 0; p.jumps = 0;
       p.walk += Math.hypot(p.vx, p.vz) * dt;
-      if (PADS.some((d) => Math.hypot(p.x - d.x, p.z - d.z) < d.r)) {
+      if (this.world.pads.some((d) => Math.hypot(p.x - d.x, p.z - d.z) < d.r)) {
         p.vy = PLAYER.padJump; p.jumps = 1; p.grounded = false; this.emit('pad', { ...p });
       }
     } else if (p.jumps === 0) p.jumps = 1;
@@ -351,6 +370,35 @@ export class Game {
     this.digits = this.digits.filter((g) => g.life > 0);
   }
 
+  private throwBomb(): void {
+    if (!this.hasBomb || this.bombCd > 0) return;
+    const p = this.player, eye = this.eye(), d = this.assist(eye, lookDir(p.yaw, p.pitch), 0.97);
+    this.bombCd = BOMB.cooldown;
+    this.bombs.push({ id: this.nextId++, x: eye.x + d.x, y: eye.y + d.y, z: eye.z + d.z, vx: d.x * BOMB.speed, vy: d.y * BOMB.speed + 5, vz: d.z * BOMB.speed, life: BOMB.fuse });
+    if (!this.used.has('bomb')) this.say('bomb');
+    this.used.add('bomb'); this.emit('throw');
+  }
+
+  private updateBombs(dt: number): void {
+    this.bombCd = Math.max(0, this.bombCd - dt);
+    for (const b of this.bombs) {
+      b.life -= dt; b.vy -= GRAVITY * dt;
+      b.x += b.vx * dt; b.z += b.vz * dt;
+      if (this.arena.collide(b, 0.35)) { b.vx *= -0.4; b.vz *= -0.4; }
+      const ground = this.arena.ground(b.x, b.y, b.z) + 0.35;
+      b.y += b.vy * dt;
+      if (b.y < ground) { b.y = ground; b.vy *= -0.45; b.vx *= 0.7; b.vz *= 0.7; }
+      if (b.life > 0 && !this.enemies.some((e) => e.mode !== 'dying' && dist3(centre(e), b) < e.r + 0.5)) continue;
+      b.life = 0; this.kick(0.7);
+      this.emit('blast', { ...b }, 0xff8c42, 'TIME UP!');
+      this.blast({ x: b.x, y: b.y - 1, z: b.z }, BOMB.radius, BOMB.damage, BOMB.knock);
+      // Your own bomb never hurts, but it does throw you into the air.
+      const p = this.player;
+      if (dist3(p, b) < 4.5) { p.vy = 15; p.grounded = false; p.jumps = 1; }
+    }
+    this.bombs = this.bombs.filter((b) => b.life > 0);
+  }
+
   private freeze(): void {
     if (this.freezeCd > 0 || this.frozen > 0) return;
     this.frozen = FREEZE.time; this.freezeCd = FREEZE.cooldown; this.used.add('freeze');
@@ -442,6 +490,7 @@ export class Game {
 
   private hit(e: Enemy, damage: number, dx: number, dz: number, knock: number): void {
     if (e.mode === 'dying') return;
+    if (e.kind === 'bomber') { this.hitBomber(e, dx, dz, knock); return; }
     e.hp -= damage; e.flash = 0.16;
     if (e.kind === 'boss') this.charge(SUPER.bossHit);
     this.push(e, dx, dz, knock, knock > 8 ? BAR.lift : 1.5);
@@ -449,13 +498,35 @@ export class Game {
     this.kick(big ? 0.35 : 0.1);
     if (big) this.stop = Math.max(this.stop, damage >= 4 ? 0.06 : 0.035);
     this.emit('hit', centre(e), 0xffffff);
+    if (e.hp <= 0 && e.boss === 'loader' && e.count >= 0) {
+      // The joke everyone knows: it gets stuck just before the end, once.
+      e.count = -1; e.hp = Math.round(e.maxHp * 0.25);
+      this.emit('unfreeze', centre(e), 0xb8f04c, 'STUCK AT 99%!'); this.say('stuck');
+    }
     if (e.hp <= 0) this.kill(e);
+  }
+
+  /** A solid hit sends a bomber flying as your own bomb. A light one sets it off on the spot. */
+  private hitBomber(e: Enemy, dx: number, dz: number, knock: number): void {
+    e.flash = 0.16; this.kick(0.35);
+    if (knock <= 8) { this.detonate(e, false); return; }
+    e.mode = 'batted'; e.timer = 0.9; e.grounded = false;
+    this.push(e, dx, dz, knock * 1.15);
+    this.emit('reflect', centre(e), 0xff8c42, 'RETURN TO SENDER!');
+  }
+
+  private detonate(e: Enemy, hurtsPlayer: boolean): void {
+    const at = { x: e.x, y: e.y, z: e.z }, p = this.player;
+    this.kill(e); e.timer = 0;
+    this.kick(0.7); this.emit('blast', centre(e), 0xff8c42);
+    this.blast(at, ENEMY.blastRadius, ENEMY.blastDamage, 17);
+    if (hurtsPlayer && dist3(p, at) < ENEMY.blastRadius) this.hurtFrom(at, ENEMY.bomber.damage);
   }
 
   private kill(e: Enemy, label = ''): void {
     e.hp = 0; e.mode = 'dying'; e.timer = e.kind === 'boss' ? 0.05 : 0.5;
     this.kills++; this.combo++; this.comboTime = COMBO.window; this.bestCombo = Math.max(this.bestCombo, this.combo);
-    const points = ENEMY[e.kind].score * this.mult * (label ? 2 : 1);
+    const points = ENEMY[e.kind].score * this.mult * (label ? 2 : 1) + e.loot * 2;
     this.score += points;
     this.charge(SUPER[e.kind]);
     if (this.hero.id === 'cache') this.player.hp = Math.min(this.player.size, this.player.hp + 4);
@@ -464,7 +535,7 @@ export class Game {
     this.won = true;
     // Quick and healthy runs earn a bonus.
     this.score += Math.max(0, Math.round(300 - this.time)) * 50 + Math.round(this.health) * 50;
-    this.say('win'); this.emit('win');
+    this.say(e.boss === 'highscore' ? 'winScore' : e.boss === 'loader' ? 'winLoad' : 'win'); this.emit('win');
   }
 
   // ---- Enemies ----
@@ -474,18 +545,31 @@ export class Game {
       e.timer -= dt; e.flash = Math.max(0, e.flash - dt); e.bumpCd = Math.max(0, e.bumpCd - dt);
       const dx = p.x - e.x, dz = p.z - e.z, d = Math.hypot(dx, dz) || 1;
       if (e.mode !== 'charge' && e.mode !== 'dying') e.yaw = Math.atan2(dx, dz);
-      if (e.kind === 'boss') { this.updateBoss(e, dt, dx, dz, d); if (this.over) return; continue; }
+      if (e.kind === 'boss') {
+        if (e.boss === 'highscore') this.updateHighScore(e, dt, dx, dz, d);
+        else if (e.boss === 'loader') this.updateLoader(e, dt, dx, dz, d);
+        else this.updateBoss(e, dt, dx, dz, d);
+        if (this.over) return;
+        continue;
+      }
       const knocked = Math.hypot(e.vx, e.vz) > 2.5;
       let mx = 0, mz = 0;
       if (e.mode !== 'dying' && !knocked) {
         if (e.kind === 'spinner') [mx, mz] = this.thinkSpinner(e, dx / d, dz / d, d);
+        else if (e.kind === 'thief' && e.mode === 'walk') [mx, mz] = this.thinkThief(e, dx / d, dz / d);
+        else if (e.kind === 'bomber' && e.mode === 'windup') { if (e.timer <= 0) { this.detonate(e, true); if (this.over) return; } }
         else [mx, mz] = this.thinkWalker(e, dx / d, dz / d, d);
       } else if (e.mode === 'windup' || e.mode === 'charge') { e.mode = 'walk'; e.timer = 1; }
       this.moveEnemy(e, dt, mx, mz);
       if (e.mode === 'dying') continue;
       if (e.y < -10) { this.recycled++; this.kill(e, 'RECYCLED! '); e.timer = 0; if (Math.random() < 0.4) this.say('recycled'); continue; }
+      if (e.mode === 'batted') {
+        if (e.timer <= 0 || this.enemies.some((o) => o !== e && o.mode !== 'dying' && o.mode !== 'spawn' && dist3(centre(o), centre(e)) < o.r + e.r + 0.3)) this.detonate(e, false);
+        continue;
+      }
       if (e.mode !== 'spawn' && !knocked && dist3(centre(e), { x: p.x, y: clamp(e.y + e.r, p.y, p.y + 1.7), z: p.z }) < e.r + PLAYER.r) {
-        this.hurtFrom(e, ENEMY[e.kind].damage);
+        if (e.kind === 'thief' && (e.loot > 0 || this.score >= 100)) { if (e.loot === 0) this.steal(e); }
+        else if (e.kind !== 'bomber') this.hurtFrom(e, ENEMY[e.kind].damage);
         if (this.over) return;
       }
     }
@@ -493,8 +577,9 @@ export class Game {
   }
 
   private thinkWalker(e: Enemy, dx: number, dz: number, d: number): [number, number] {
-    if (e.mode === 'spawn') return [0, 0];
+    if (e.mode === 'spawn' || e.mode === 'batted') return [0, 0];
     if (e.mode === 'walk') {
+      if (e.kind === 'bomber' && d < 2.8) { e.mode = 'windup'; e.timer = ENEMY.fuse; this.emit('fuse', centre(e)); }
       if (e.kind === 'popup' && e.timer <= 0 && d < 14 && e.grounded) { e.mode = 'windup'; e.timer = ENEMY.windup; }
       const s = e.speed;
       // Walkers respect the edge; only knocks and charges carry them over.
@@ -511,6 +596,26 @@ export class Game {
     }
     if (e.timer <= 0) { e.mode = 'walk'; e.timer = 1.6; }
     return [0, 0];
+  }
+
+  /** Runs in, grabs score, then runs away with it. */
+  private thinkThief(e: Enemy, dx: number, dz: number): [number, number] {
+    if (e.loot === 0) return this.arena.onFloor(e.x + dx * 0.5, e.z + dz * 0.5, 0.4) ? [dx * e.speed, dz * e.speed] : [0, 0];
+    if (e.timer <= 0) {
+      e.mode = 'dying'; e.timer = 0.3;
+      this.emit('empty', centre(e), COLORS.thief, 'THE THIEF GOT AWAY!');
+      return [0, 0];
+    }
+    // Bend towards the middle near the edge, so thieves never corner themselves for long.
+    const edge = Math.max(Math.abs(e.x), Math.abs(e.z)) / 21, pull = edge > 0.7 ? (edge - 0.7) * 5 : 0, l = Math.hypot(e.x, e.z) || 1;
+    const vx = -dx - (e.x / l) * pull - dz * 0.4, vz = -dz - (e.z / l) * pull + dx * 0.4, n = Math.hypot(vx, vz) || 1, s = e.speed * 1.15;
+    return this.arena.onFloor(e.x + (vx / n) * 0.6, e.z + (vz / n) * 0.6, 0.5) ? [(vx / n) * s, (vz / n) * s] : [(-e.x / l) * s, (-e.z / l) * s];
+  }
+
+  private steal(e: Enemy): void {
+    e.loot = Math.min(this.score, ENEMY.steal); this.score -= e.loot; e.timer = ENEMY.fleeTime;
+    this.emit('steal', centre(e), COLORS.thief, `STOLEN! -${e.loot}`); this.kick(0.4);
+    if (Math.random() < 0.5) this.say('thief');
   }
 
   private thinkSpinner(e: Enemy, dx: number, dz: number, d: number): [number, number] {
@@ -590,6 +695,92 @@ export class Game {
     if (d < e.r + PLAYER.r && p.y < e.y + 3.2 && p.y + 1.7 > e.y) this.hurtFrom(e, ENEMY.boss.damage);
   }
 
+  private stompAt(e: Enemy, rest: number): void {
+    e.y = 0; e.vy = 0; e.mode = 'tired'; e.timer = rest;
+    this.shockwaves.push({ x: e.x, z: e.z, r: e.r, hit: false });
+    this.kick(0.8); this.emit('stomp', { ...e }, this.world.look.rim);
+  }
+
+  /** Never more than a few helpers during a boss fight. */
+  private helpers(kind: 'badge' | 'thief' | 'bomber', e: Enemy): void {
+    if (this.enemies.filter((o) => o.kind !== 'boss' && o.mode !== 'dying').length >= 4) return;
+    for (const s of [-1, 1]) this.enemies.push(makeEnemy(this.nextId++, kind, clamp(e.x + s * 6, -18, 18), clamp(e.z, -18, 18), 3, 0.5));
+  }
+
+  /** THE HIGH SCORE: circles in the air firing shots you can bat back, then dives and rests. */
+  private updateHighScore(e: Enemy, dt: number, dx: number, dz: number, d: number): void {
+    const p = this.player, angry = e.hp < e.maxHp / 2;
+    if (e.mode === 'dying') return;
+    if (e.mode === 'spawn' || e.mode === 'leap') {
+      if (e.mode === 'leap') { e.x = clamp(e.x + e.dirX * dt, -17, 17); e.z = clamp(e.z + e.dirZ * dt, -17, 17); }
+      e.vy -= GRAVITY * dt; e.y += e.vy * dt;
+      if (e.y <= 0) { this.stompAt(e, angry ? 2.4 : 3); if (angry) this.helpers('thief', e); }
+    } else if (e.mode === 'tired') { if (e.timer <= 0) { e.mode = 'walk'; e.timer = 1.2; e.count = 0; } }
+    else if (e.mode === 'walk') {
+      e.y += clamp((3.2 + Math.sin(this.time * 2) * 0.4 - e.y) * 3, -8, 8) * dt;
+      const pull = clamp((d - 11) * 0.4, -1, 1);
+      e.x = clamp(e.x + ((dx / d) * pull * 5 - (dz / d) * 4) * dt, -17, 17); e.z = clamp(e.z + ((dz / d) * pull * 5 + (dx / d) * 4) * dt, -17, 17);
+      if (e.timer <= 0) {
+        if (e.count++ >= 4) { e.mode = 'windup'; e.timer = 0.75; this.emit('charge', centre(e)); }
+        else { e.timer = angry ? 0.95 : 1.25; this.fan(e, angry ? 5 : 3); }
+      }
+    } else {
+      e.y += 6 * dt;
+      if (e.timer <= 0) {
+        const air = 0.75, go = Math.min(d, 18) / d / air;
+        e.mode = 'leap'; e.vy = -e.y / air + (GRAVITY * air) / 2; e.dirX = dx * go; e.dirZ = dz * go;
+      }
+    }
+    if (d < e.r + PLAYER.r && p.y < e.y + e.r * 1.6 && p.y + 1.7 > e.y && e.mode !== 'tired') this.hurtFrom(e, ENEMY.boss.damage);
+  }
+
+  private fan(e: Enemy, shots: number): void {
+    const c = centre(e), eye = this.eye(), base = Math.atan2(eye.z - c.z, eye.x - c.x), flat = Math.hypot(eye.x - c.x, eye.z - c.z) || 1, s = ENEMY.shotSpeed;
+    for (let i = 0; i < shots; i++) {
+      const a = base + (i - (shots - 1) / 2) * 0.24;
+      this.shots.push({ id: this.nextId++, ...c, vx: Math.cos(a) * s, vy: ((eye.y - 0.3 - c.y) / flat) * s, vz: Math.sin(a) * s, life: 5, mine: false });
+    }
+    this.emit('enemyshot', c);
+  }
+
+  /** THE LOADING BAR: chases while spinning like a blade you must jump over, then rests. */
+  private updateLoader(e: Enemy, dt: number, dx: number, dz: number, d: number): void {
+    const p = this.player, angry = e.hp < e.maxHp / 2;
+    if (e.mode === 'dying') return;
+    if (e.mode === 'spawn') {
+      e.vy -= GRAVITY * dt; e.y += e.vy * dt;
+      if (e.y <= 0) this.stompAt(e, 2.2);
+    } else if (e.mode === 'tired') { if (e.timer <= 0) { e.mode = 'windup'; e.timer = 0.9; this.emit('charge', centre(e)); } }
+    else if (e.mode === 'windup') { e.spin += dt; if (e.timer <= 0) { e.mode = 'charge'; e.timer = angry ? 5.5 : 4.5; } }
+    else {
+      e.spin += (angry ? 3.7 : 2.9) * dt;
+      const s = d > 1 ? (angry ? 4.6 : 3.8) : 0;
+      e.x = clamp(e.x + (dx / d) * s * dt, -17, 17); e.z = clamp(e.z + (dz / d) * s * dt, -17, 17);
+      // Distance from the player to the bar, which is 11 long.
+      const ax = Math.cos(e.spin), az = Math.sin(e.spin), along = clamp(dx * ax + dz * az, -5.5, 5.5);
+      if (p.y < 1.3 && Math.hypot(dx - ax * along, dz - az * along) < 0.95) this.hurtFrom({ x: e.x + ax * along, y: 0, z: e.z + az * along }, ENEMY.boss.damage);
+      if (this.over) return;
+      if (e.timer <= 0) { e.mode = 'tired'; e.timer = angry ? 2.6 : 3.2; this.helpers('bomber', e); }
+    }
+  }
+
+  /** World 3's beam: two arms turning round the middle, low enough to jump. */
+  private updateSweeper(dt: number): void {
+    if (!this.world.sweeper || this.wave === 0 || this.arena.sink > 0) return;
+    this.sweep += SWEEPER.speed * dt;
+    const reaches = (b: Vec3, r: number) => {
+      const d = Math.hypot(b.x, b.z);
+      return b.y < SWEEPER.height && d < SWEEPER.length + r && Math.abs(Math.sin(Math.atan2(b.z, b.x) - this.sweep)) * d < 0.3 + r;
+    };
+    const p = this.player, tx = -Math.sin(this.sweep), tz = Math.cos(this.sweep);
+    const way = (b: Vec3) => (b.x * Math.cos(this.sweep) + b.z * Math.sin(this.sweep) > 0 ? 1 : -1);
+    if (reaches(p, 0.35)) this.hurtFrom({ x: p.x - tx * way(p), y: 0, z: p.z - tz * way(p) }, SWEEPER.damage);
+    for (const e of this.enemies) {
+      if (e.mode === 'dying' || e.mode === 'spawn' || e.bumpCd > 0 || e.kind === 'boss' || !reaches(e, e.r)) continue;
+      e.bumpCd = 0.6; this.push(e, tx * way(e), tz * way(e), 7, 5);
+    }
+  }
+
   private updateShots(dt: number): void {
     const p = this.player;
     for (const s of this.shots) {
@@ -630,16 +821,18 @@ export class Game {
       if (this.waveGap > 0) return;
       if (this.wave > 0 && this.time > 4) { this.score += this.wave * 250; this.player.hp = Math.min(this.player.size, this.player.hp + PLAYER.waveHeal); }
       this.wave++; this.waveGap = 1.8; this.waveTime = 0;
-      this.queue = buildWave(this.wave, this.seed);
+      this.queue = buildWave(this.wave, this.seed, this.world);
       const boss = this.wave === BOSS_WAVE;
       this.emit(boss ? 'boss' : 'wave');
-      if (boss) { this.say('boss'); this.player.hp = this.player.size; this.power = 100; }
+      if (boss) { this.say(this.world.boss === 'highscore' ? 'bossScore' : this.world.boss === 'loader' ? 'bossLoad' : 'boss'); this.player.hp = this.player.size; this.power = 100; }
     }
     if (this.frozen > 0) return;
     this.waveTime += dt;
     while (this.queue.length && this.queue[0]!.at <= this.waveTime) {
       const s = this.queue.shift()!;
-      this.enemies.push(makeEnemy(this.nextId++, s.kind, s.x, s.z, this.wave, s.variant));
+      const e = makeEnemy(this.nextId++, s.kind, s.x, s.z, this.wave + (this.world.id - 1) * 0.7, s.variant);
+      if (s.kind === 'boss') { e.boss = this.world.boss; e.hp = e.maxHp = this.world.bossHp; }
+      this.enemies.push(e);
     }
   }
 }

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { idle } from '../src/core/input.ts';
 import { HEROES } from '../src/data/heroes.ts';
 import { ARENA_HALF } from '../src/data/tuning.ts';
+import { WORLDS } from '../src/data/worlds.ts';
 import { makeEnemy } from '../src/entities/enemy.ts';
 import { barLength, swingTime } from '../src/entities/player.ts';
 import { Game } from '../src/systems/game.ts';
@@ -10,7 +11,7 @@ import { buildWave } from '../src/systems/waves.ts';
 import { DT, steps } from './helpers.ts';
 
 const ripped = () => { const g = new Game(1); g.update(DT, { ...idle(), swing: true }); return g; };
-const add = (g: Game, kind: 'badge' | 'popup' | 'spinner', x: number, z: number, y = 0) => {
+const add = (g: Game, kind: 'badge' | 'popup' | 'spinner' | 'thief' | 'bomber', x: number, z: number, y = 0) => {
   const e = makeEnemy(900 + g.enemies.length, kind, x, z, 1, 0.5);
   e.mode = 'walk'; e.y = y; g.enemies.push(e); return e;
 };
@@ -101,6 +102,52 @@ test('each superpower needs a full meter and beats a nearby crowd', () => {
 });
 
 test('a second chance starts at the same wave', () => {
-  const g = new Game(5, HEROES[2], 6, 4000);
+  const g = new Game(5, HEROES[2], { wave: 6, score: 4000 });
   steps(g, 260); assert.equal(g.wave, 6); assert.ok(g.boss); assert.equal(g.score, 4000);
+});
+
+test('a thief steals score, and beating it pays back double', () => {
+  const g = ripped(), e = add(g, 'thief', 0, 4.6); g.score = 1000;
+  steps(g, 3); assert.equal(g.score, 500); assert.equal(e.loot, 500);
+  e.x = g.player.x; e.z = g.player.z - 2.5; g.player.yaw = 0;
+  g.update(DT, { ...idle(), swing: true }); steps(g, 20);
+  assert.equal(g.score, 500 + 1000 + 250);
+});
+
+test('a thief that is ignored leaves, so the wave can end', () => {
+  const g = ripped(); add(g, 'thief', 0, 4.6); g.score = 1000;
+  steps(g, 60 * 9); assert.ok(g.score <= 500); assert.ok(!g.enemies.some((e) => e.loot > 0));
+});
+
+test('a batted bomber blows up other enemies, not the player', () => {
+  const g = ripped(); add(g, 'bomber', 0, 2.4); add(g, 'badge', 0, -3);
+  g.update(DT, { ...idle(), swing: true }); steps(g, 60);
+  assert.equal(g.player.hp, 100); assert.equal(g.kills, 2);
+});
+
+test('a bomber left alone explodes on the player', () => {
+  const g = ripped(); add(g, 'bomber', 0, 3); g.player.safe = 0; steps(g, 100);
+  assert.ok(g.player.hp < 100);
+});
+
+test('the timer bomb belongs to World 2 and later', () => {
+  const one = new Game(1), two = new Game(1, HEROES[0], { world: WORLDS[1] });
+  for (const g of [one, two]) g.update(DT, { ...idle(), bomb: true });
+  assert.equal(one.bombs.length, 0); assert.equal(two.bombs.length, 1);
+  add(two, 'badge', 0, -1); steps(two, 100);
+  assert.equal(two.bombs.length, 0); assert.ok(two.bombCd > 0); assert.equal(two.kills, 1);
+});
+
+test('the World 3 beam hurts on the ground and can be jumped', () => {
+  for (const y of [0, 1.5]) {
+    const g = new Game(1, HEROES[0], { world: WORLDS[2] });
+    steps(g, 160); g.player.hp = 100; g.player.safe = 0;
+    Object.assign(g.player, { x: 6, z: 0, y, vy: 0, vx: 0, vz: 0 }); g.sweep = 0; g.update(DT, idle());
+    assert.equal(g.player.hp < 100, y === 0);
+  }
+});
+
+test('score carries into the next world, but its rank starts fresh', () => {
+  const g = new Game(1, HEROES[0], { world: WORLDS[1], score: 60000 });
+  assert.equal(g.rank, 'D'); g.score += 60000; assert.equal(g.rank, 'S');
 });

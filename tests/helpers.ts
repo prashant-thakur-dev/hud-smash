@@ -14,7 +14,11 @@ export function bot(g: Game, f: number): Intent {
   const far = (v: Vec3) => Math.hypot(v.x - p.x, v.z - p.z);
   const e = list.sort((a, b) => far(a) - far(b))[0];
   const wave = g.shockwaves.find((w) => { const d = Math.hypot(p.x - w.x, p.z - w.z) - w.r; return d > 0 && d < 2.5; });
-  i.jump = !!wave && p.grounded;
+  const beam = g.world.sweeper && g.arena.sink === 0 && Math.hypot(p.x, p.z) < 13
+    && Math.abs(Math.sin(Math.atan2(p.z, p.x) - g.sweep - 0.13)) * Math.hypot(p.x, p.z) < 1.5;
+  const l = g.boss?.boss === 'loader' && g.boss.mode === 'charge' ? g.boss : undefined;
+  const blade = l && Math.hypot(p.x - l.x, p.z - l.z) < 7 && Math.abs(Math.sin(Math.atan2(p.z - l.z, p.x - l.x) - l.spin - 0.35)) * Math.hypot(p.x - l.x, p.z - l.z) < 1.7;
+  i.jump = (!!wave || beam || !!blade) && p.grounded;
   if (!e) { if (p.hp < 60) i.heal = true; }
   const aim = e ? centre(e) : { x: 0, y: 1.6, z: 0 };
   const want = Math.atan2(-(aim.x - eye.x), -(aim.z - eye.z));
@@ -25,7 +29,9 @@ export function bot(g: Game, f: number): Intent {
   const d = far(e) - e.r;
   if (g.bar.state === 'held' && Math.abs(off) < 0.5) i.swing = d < 3.4 && f % 3 === 0;
   i.throwIt = d > 7 && Math.abs(off) < 0.1 && f % 240 === 0;
-  i.shoot = e.kind === 'spinner' && g.score > 1500 && Math.abs(off) < 0.1;
+  i.shoot = (e.kind === 'spinner' || (e.kind === 'boss' && e.y > 1)) && g.score > 1500 && Math.abs(off) < 0.1;
+  i.bomb = d < 9 && d > 3 && Math.abs(off) < 0.2;
+  if (g.shots.some((s) => !s.mine && Math.hypot(s.x - p.x, s.z - p.z) < 3.5)) i.swing = true;
   i.freeze = list.length >= 5; i.superPower = list.length >= 3 || e.kind === 'boss';
   i.forward = d > 2.6 ? 1 : d < 1.4 ? -1 : 0;
   // Stay away from the edge.

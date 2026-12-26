@@ -4,7 +4,7 @@ A 3D action game that fights you, where your only weapons are the things on your
 
 **Play:** https://prashant-thakur-dev.github.io/hud-smash/ (computer with a keyboard)
 
-**Status:** World 1 of 5 is playable. See [the plan](docs/PLAN.md).
+**Status:** Worlds 1 to 3 of 5 are playable. See [the plan](docs/PLAN.md).
 
 ## Controls
 | Action | Control |
@@ -15,6 +15,7 @@ A 3D action game that fights you, where your only weapons are the things on your
 | Shoot your score | Hold Q |
 | Superpower, when the meter is full | C |
 | Freeze enemies | E |
+| Timer bomb (World 2 on) | G |
 | Put the weapon back to heal | R |
 | Third or first person | V |
 | Jump twice / dash | Space / Shift |

@@ -44,3 +44,4 @@
   - Done: third-person camera, danger arrows, six heroes in `src/data/heroes.ts`, easier waves and boss, retry from the wave you lost on.
   - A/S/D/R bug: reproduced by swallowing those keys before the page sees them, as shortcut extensions do. Keys are now read in the capture phase, with arrow keys as a backup.
 - Later: unlock heroes through achievements (all are open for now, for testing).
+- Worlds 1-3 build: A/S/D/R confirmed working. Built World 2 (thieves, flying High Score boss) and World 3 (loading beam, bombers, Loading Bar boss), the timer bomb, moving from world to world and a best rank per world. All worlds are open for now, for testing. Data lives in `src/data/worlds.ts`.

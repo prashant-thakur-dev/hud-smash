@@ -1,6 +1,7 @@
 import { COMBO, FREEZE, GUN } from '../data/tuning.ts';
 import { HEROES, type Hero } from '../data/heroes.ts';
 import { centre } from '../entities/enemy.ts';
+import { WORLDS } from '../data/worlds.ts';
 import type { Game, GameEvent } from '../systems/game.ts';
 import { BOSS_WAVE } from '../systems/waves.ts';
 
@@ -11,6 +12,7 @@ const LESSONS: Record<string, string> = {
   smash: 'LEFT CLICK: smash the enemies!',
   throw: 'RIGHT CLICK: throw your weapon. It comes back!',
   shoot: 'HOLD Q: shoot your own score!',
+  bomb: 'G: throw the TIMER. It explodes!',
   freeze: 'E: smash the pause button. Enemies freeze!',
   super: 'C: use your SUPERPOWER!',
 };
@@ -19,7 +21,7 @@ const CONTROLS = `<div class="keys">
   <span>Smash / throw</span><span>Left click / right click</span>
   <span>Shoot your score</span><span>Hold Q</span>
   <span>Superpower</span><span>C</span>
-  <span>Freeze enemies</span><span>E</span>
+  <span>Freeze enemies / timer bomb</span><span>E / G</span>
   <span>Put weapon back to heal</span><span>R</span>
   <span>Jump twice / dash</span><span>Space / Shift</span>
   <span>Change camera</span><span>V</span></div>`;
@@ -31,6 +33,8 @@ export class Hud {
   private seen = new Map<string, string>();
   private bannerTime = 0;
   private pain = 0;
+  /** Best rank in each world, shown on the menu. */
+  ranks: Record<number, string> = {};
   private threats: HTMLElement[];
 
   constructor(root: HTMLElement) {
@@ -39,8 +43,8 @@ export class Hud {
       <div class="score" data-k="scoreBox"><span data-k="score"></span><small data-k="best"></small></div>
       <div class="wave" data-k="waveBox"><span data-k="wave"></span><small data-k="left"></small></div>
       <div class="combo" data-k="combo"><span data-k="comboText"></span><i data-k="comboBar"></i></div>
-      <div class="boss" data-k="boss">THE START BUTTON<div><i data-k="bossBar"></i></div></div>
-      <div class="tools" data-k="tools"><div data-k="gun"><b>Q</b>SHOOT<br>-${GUN.cost} pts</div><div data-k="ice2"><b>E</b><span data-k="iceText"></span></div><div data-k="heal"><b>R</b>HEAL</div></div>
+      <div class="boss" data-k="boss"><span data-k="bossName"></span><div><i data-k="bossBar"></i></div></div>
+      <div class="tools" data-k="tools"><div data-k="gun"><b>Q</b>SHOOT<br>-${GUN.cost} pts</div><div data-k="ice2"><b>E</b><span data-k="iceText"></span></div><div data-k="bomb"><b>G</b><span data-k="bombText"></span></div><div data-k="heal"><b>R</b>HEAL</div></div>
       <div class="power" data-k="power"><span data-k="powerText"></span><div><i data-k="powerBar"></i></div></div>
       ${'<div class="threat"></div>'.repeat(4)}
       <div class="lesson" data-k="lesson"></div><div class="feed" data-k="feed"></div><div class="banner" data-k="banner"></div>
@@ -68,7 +72,7 @@ export class Hud {
   react(events: readonly GameEvent[], g: Game): void {
     for (const e of events) {
       if (e.name === 'wave') this.banner('WAVE ' + g.wave);
-      else if (e.name === 'boss') this.banner('BOSS: START BUTTON');
+      else if (e.name === 'boss') this.banner(g.world.bossName);
       else if (e.name === 'hurt') this.pain = 1;
       if (!e.text) continue;
       const p = document.createElement('p');
@@ -96,16 +100,20 @@ export class Hud {
     this.set('score', 'text', String(g.score));
     this.set('best', 'text', 'BEST ' + Math.max(best, g.score));
     this.set('wave', 'text', g.wave === 0 ? 'GET READY' : g.wave === BOSS_WAVE ? 'BOSS' : `WAVE ${g.wave} / ${BOSS_WAVE - 1}`);
-    this.set('left', 'text', `World 1: Main Menu`);
+    this.set('left', 'text', `World ${g.world.id}: ${g.world.name}`);
     this.show('combo', play && g.combo > 1);
     this.set('comboText', 'text', `${g.combo} COMBO  x${g.mult}`);
     this.set('comboBar', 'width', Math.round((g.comboTime / COMBO.window) * 100) + '%');
     const boss = g.boss;
     this.show('boss', play && !!boss);
+    this.set('bossName', 'text', g.world.bossName);
     if (boss) this.set('bossBar', 'width', Math.max(0, Math.round((boss.hp / boss.maxHp) * 100)) + '%');
     this.set('gun', 'class', g.score < GUN.cost ? 'wait' : '');
     this.set('ice2', 'class', g.freezeCd > 0 && g.frozen <= 0 ? 'wait' : '');
     this.set('iceText', 'text', g.frozen > 0 ? 'PAUSED!' : g.freezeCd > 0 ? Math.ceil(g.freezeCd) + 's' : `PAUSE ${FREEZE.time}s`);
+    this.show('bomb', g.hasBomb);
+    this.set('bomb', 'class', g.bombCd > 0 ? 'wait' : '');
+    this.set('bombText', 'text', g.bombCd > 0 ? Math.ceil(g.bombCd) + 's' : 'BOMB');
     this.set('heal', 'class', docked ? 'wait' : '');
     const ready = g.power >= 100;
     this.set('power', 'class', g.superLeft > 0 ? 'power on' : ready ? 'power ready' : 'power');
@@ -146,14 +154,14 @@ export class Hud {
       this.set('panel', 'html', `<div class="head"><h1>HUD <span>SMASH</span></h1><p>Trapped in a game. Armed with your own health bar.</p></div>
         <div class="about"><h2 style="color:${g.hero.css}">${g.hero.name}</h2><p>${g.hero.role} with a ${g.hero.weapon}</p><p><b>PERK</b> ${g.hero.perk}</p><p><b>${g.hero.superName}</b> ${g.hero.superText}</p></div>
         <div class="cards">${HEROES.map((h, i) => `<button data-hero="${h.id}" class="${h === g.hero ? 'on' : ''}" style="--c:${h.css}">${face(h)}${i + 1}. ${h.name}<small>${h.role}</small></button>`).join('')}</div>
-        <button class="go" data-act="new">PLAY</button>${foot}`);
+        <div class="worlds">${WORLDS.map((w) => `<button data-world="${w.id}" class="${w === g.world ? 'on' : ''}">World ${w.id}: ${w.name}${this.ranks[w.id] ? ` <b>${this.ranks[w.id]}</b>` : ''}</button>`).join('')}<button class="go" data-act="new">PLAY</button></div>${foot}`);
     } else if (screen === 'paused') {
       this.set('panel', 'html', `<h1><span>PAUSED</span></h1>${CONTROLS}<p class="go">CLICK TO CONTINUE</p><button data-act="menu">Change character</button>${foot}`);
     } else {
-      const top = g.won ? `<h1>WORLD <span>SMASHED!</span></h1><p class="rank">${g.rank}</p>` : '<h1 class="bad">GAME OVER</h1>';
+      const top = g.won ? `<h1>WORLD <span>SMASHED!</span></h1><p class="rank">${g.rank}</p>${g.world.id > 1 ? `<p class="dim">This world: ${g.worldScore}</p>` : ''}` : '<h1 class="bad">GAME OVER</h1>';
       this.set('panel', 'html', `${top}<p>"${g.line}"</p><p class="big">${g.score}</p><p>${newBest ? 'NEW BEST SCORE!' : 'Best ' + best}</p>
         <p class="dim">Wave ${g.wave} &nbsp; ${g.kills} smashed &nbsp; ${g.recycled} recycled &nbsp; best combo ${g.bestCombo} &nbsp; ${mins}${g.continued ? ' &nbsp; second chance used' : ''}</p>
-        ${g.over && g.wave > 1 ? `<button class="go" data-act="retry">TRY ${g.wave === BOSS_WAVE ? 'THE BOSS' : 'WAVE ' + g.wave} AGAIN (half score)</button><button data-act="new">Start over</button>` : '<button class="go" data-act="new">PLAY AGAIN</button>'}<button data-act="menu">Change character</button>`);
+        ${g.over && g.wave > 1 ? `<button class="go" data-act="retry">TRY ${g.wave === BOSS_WAVE ? 'THE BOSS' : 'WAVE ' + g.wave} AGAIN (half score)</button><button data-act="new">Start over</button>` : g.won && g.world.id < WORLDS.length ? `<button class="go" data-act="next">NEXT: ${WORLDS[g.world.id]!.name.toUpperCase()}</button><button data-act="new">Play this world again</button>` : `${g.won ? '<p>All worlds so far are smashed!</p>' : ''}<button class="go" data-act="new">PLAY AGAIN</button>`}<button data-act="menu">Change character</button>`);
     }
   }
 }
