@@ -1,363 +1,528 @@
-import { clamp, dist, distToSegment } from '../core/math.ts';
+import { clamp, dist3, lerp, lookDir, type Vec3 } from '../core/math.ts';
 import type { Intent } from '../core/input.ts';
-import { ARENA, BAR, COMBO, ENEMY, PLAYER, PUNCH, SOCKET } from '../data/tuning.ts';
+import { BAR, COMBO, ENEMY, FREEZE, GRAVITY, GUN, PLAYER, RANKS } from '../data/tuning.ts';
 import { LINES, type LineKey } from '../data/lines.ts';
-import { barDamage, barLength, hpFrac, makeBar, swingAngle, swingTime } from '../entities/bar.ts';
-import { makeEnemy, thinkEnemy, type Enemy } from '../entities/enemy.ts';
-import { makePlayer } from '../entities/player.ts';
-import { Effects } from './effects.ts';
-import { buildWave, type Spawn } from './waves.ts';
+import { centre, makeEnemy, type Enemy } from '../entities/enemy.ts';
+import { barDamage, barLength, hpFrac, makeBar, makePlayer, swingTime } from '../entities/player.ts';
+import { Arena, PADS } from '../world/arena.ts';
+import { BOSS_WAVE, buildWave, type Spawn } from './waves.ts';
 
-export type Sound = 'rip' | 'dock' | 'swing' | 'hit' | 'kill' | 'slam' | 'throw' | 'bounce' | 'catch'
-  | 'pickup' | 'hurt' | 'dash' | 'wave' | 'over' | 'charge' | 'punch';
+export type EventName = 'rip' | 'dock' | 'swing' | 'hit' | 'kill' | 'slam' | 'throw' | 'catch' | 'hurt' | 'dash' | 'jump'
+  | 'pad' | 'wave' | 'boss' | 'over' | 'win' | 'charge' | 'shoot' | 'empty' | 'freeze' | 'unfreeze' | 'recycled' | 'reflect'
+  | 'stomp' | 'enemyshot' | 'fall';
+/** Things that happened, for the sound, drawing and HUD code to react to. */
+export interface GameEvent { name: EventName; at?: Vec3; color?: number; text?: string }
+
+export interface Digit extends Vec3 { id: number; vx: number; vy: number; vz: number; life: number; digit: number }
+export interface Shot extends Vec3 { id: number; vx: number; vy: number; vz: number; life: number; mine: boolean }
+export interface Wave { x: number; z: number; r: number; hit: boolean }
+
+const COLORS = { badge: 0xff4d6d, popup: 0x5aa9ff, spinner: 0xc77dff, boss: 0x4be08a } as const;
+const TUTORIAL = ['rip', 'smash', 'throw', 'shoot', 'freeze'] as const;
 
 /** All the rules. Knows nothing about the screen or speakers, so it can run in a test. */
 export class Game {
   readonly seed: number;
+  arena = new Arena();
   player = makePlayer();
   bar = makeBar();
   enemies: Enemy[] = [];
-  fx = new Effects();
-  sounds: Sound[] = [];
-  score = 0;
-  combo = 0;
-  comboTime = 0;
-  bestCombo = 0;
-  kills = 0;
-  wave = 0;
-  waveBanner = 0;
-  time = 0;
-  over = false;
-  everRipped = false;
-  line = '';
-  lineTime = 0;
+  digits: Digit[] = [];
+  shots: Shot[] = [];
+  shockwaves: Wave[] = [];
+  events: GameEvent[] = [];
+  score = 0; combo = 0; comboTime = 0; bestCombo = 0; kills = 0; recycled = 0;
+  wave = 0; time = 0;
+  frozen = 0; freezeCd = 0;
+  over = false; won = false;
+  line = ''; lineTime = 0;
+  shake = 0;
+  used = new Set<string>();
   private queue: Spawn[] = [];
   private waveTime = 0;
-  private waveGap = 2.2;
-  private freeze = 0;
-  private attackBuffer = 0;
-  private punchHits = new Set<number>();
+  private waveGap = 2.5;
+  private stop = 0;
+  private swingBuffer = 0;
+  private gunCd = 0;
   private nextId = 1;
 
-  constructor(seed: number) {
-    this.seed = seed;
-    this.say('start');
-  }
+  constructor(seed: number) { this.seed = seed; this.say('start'); }
 
   get mult(): number { return Math.min(COMBO.maxMult, 1 + Math.floor(this.combo / COMBO.step)); }
-
-  nearSocket(): boolean {
-    const p = this.player;
-    const x = clamp(p.x, SOCKET.x, SOCKET.x + SOCKET.w), y = clamp(p.y, SOCKET.y, SOCKET.y + SOCKET.h);
-    return Math.hypot(p.x - x, p.y - y) < PLAYER.grabRange;
+  get rank(): string { return RANKS.find(([, need]) => this.score >= need)![0]; }
+  get boss(): Enemy | undefined { return this.enemies.find((e) => e.kind === 'boss'); }
+  /** The next control the player has not tried yet. */
+  get lesson(): string | undefined {
+    if (this.bar.state === 'docked' && this.player.hp > 60) return 'rip';
+    return TUTORIAL.find((t) => !this.used.has(t) && (t !== 'shoot' || this.score >= 200));
   }
+  eye(): Vec3 { const p = this.player; return { x: p.x, y: p.y + PLAYER.eye, z: p.z }; }
 
   update(dt: number, input: Intent): void {
-    this.fx.update(dt);
     this.lineTime = Math.max(0, this.lineTime - dt);
-    if (this.over) return;
-    this.attackBuffer = input.attack ? 0.12 : Math.max(0, this.attackBuffer - dt);
-    // Buttons work during hit-freeze, so quick presses are never lost.
-    this.aim(input);
-    if (input.grab) this.grab();
+    this.shake = Math.max(0, this.shake - dt * 2.6);
+    const p = this.player;
+    if (this.over || this.won) return;
+    p.yaw += input.turn;
+    p.pitch = clamp(p.pitch + input.tilt, -1.45, 1.45);
+    this.swingBuffer = input.swing ? 0.12 : Math.max(0, this.swingBuffer - dt);
+    // Buttons work during hit-stop, so quick presses are never lost.
+    if (input.heal) this.dock();
     if (input.throwIt) this.throwBar();
+    if (input.freeze) this.freeze();
     if (input.dash) this.dash(input);
-    if (this.freeze > 0) { this.freeze -= dt; return; }
+    if (input.jump) this.jump();
+    if (this.stop > 0) { this.stop -= dt; return; }
 
     this.time += dt;
-    this.waveBanner = Math.max(0, this.waveBanner - dt);
     if (this.comboTime > 0 && (this.comboTime -= dt) <= 0) this.combo = 0;
+    this.freezeCd = Math.max(0, this.freezeCd - dt);
     this.movePlayer(dt, input);
-    this.updateAttack(dt);
-    this.updateLooseBar(dt);
-    this.updateEnemies(dt);
-    this.updateWaves(dt);
-    this.enemies = this.enemies.filter((e) => e.hp > 0);
-  }
-
-  private say(key: LineKey): void {
-    const options = LINES[key];
-    this.line = options[Math.floor(Math.random() * options.length)]!;
-    this.lineTime = 2.6;
-  }
-
-  private aim(input: Intent): void {
-    const p = this.player;
-    if (input.aim) p.aim = Math.atan2(input.aim.y, input.aim.x);
-    else if (input.pointer) p.aim = Math.atan2(input.pointer.y - p.y, input.pointer.x - p.x);
-    else if (input.move.x || input.move.y) p.aim = Math.atan2(input.move.y, input.move.x);
-  }
-
-  private grab(): void {
-    const { player: p, bar: b, fx } = this;
-    if (!this.nearSocket()) return;
-    if (b.state === 'docked') {
-      Object.assign(b, { state: 'held', swing: -1, rest: 0, charged: false });
-      this.everRipped = true;
-      fx.kick(14); fx.ring(p.x, p.y, 190, '#ffffff'); fx.burst(b.x, b.y, '#4be08a', 22, 480);
-      fx.text(p.x, p.y - 40, 'RIIIP!', '#ffffff', 40);
-      this.sounds.push('rip'); this.say('rip'); this.freeze = 0.09;
-      for (const e of this.enemies) if (e.mode !== 'spawn' && dist(e, p) < 190) this.push(e, Math.atan2(e.y - p.y, e.x - p.x), 700);
-    } else if (b.state === 'held') {
-      this.dock(); this.say('dock');
+    this.updateSwing(dt);
+    this.updateThrown(dt);
+    this.updateGun(dt, input.shoot);
+    if (this.frozen > 0) {
+      if ((this.frozen -= dt) <= 0) { this.frozen = 0; this.emit('unfreeze'); }
+      for (const e of this.enemies) e.flash = Math.max(0, e.flash - dt);
+    } else {
+      this.updateEnemies(dt);
+      this.updateShots(dt);
+      this.updateShockwaves(dt);
     }
+    this.enemies = this.enemies.filter((e) => !(e.mode === 'dying' && e.timer <= 0));
+    this.updateWaves(dt);
   }
 
-  private dock(): void {
-    this.bar = makeBar();
-    this.sounds.push('dock');
-    this.fx.burst(this.bar.x, this.bar.y, '#4be08a', 12, 260);
+  private emit(name: EventName, at?: Vec3, color?: number, text?: string): void { this.events.push({ name, at, color, text }); }
+  private say(key: LineKey): void {
+    const o = LINES[key];
+    this.line = o[Math.floor(Math.random() * o.length)]!; this.lineTime = 2.8;
   }
+  private kick(v: number): void { this.shake = Math.min(1, Math.max(this.shake, v)); }
 
-  private throwBar(): void {
-    const { player: p, bar: b } = this;
-    if (b.state !== 'held') return;
-    Object.assign(b, {
-      state: 'thrown', x: p.x + Math.cos(p.aim) * 30, y: p.y + Math.sin(p.aim) * 30,
-      vx: Math.cos(p.aim) * BAR.throwSpeed, vy: Math.sin(p.aim) * BAR.throwSpeed,
-      spin: 24, swing: -1, age: 0,
-    });
-    b.hits.clear();
-    this.sounds.push('throw');
-    this.fx.kick(5);
-    if (Math.random() < 0.3) this.say('thrown');
+  // ---- Player ----
+  private jump(): void {
+    const p = this.player;
+    if (p.jumps >= PLAYER.jumps) return;
+    p.jumps++; p.vy = PLAYER.jump; p.grounded = false;
+    this.emit('jump');
   }
 
   private dash(input: Intent): void {
     const p = this.player;
     if (p.dashCd > 0) return;
-    const l = Math.hypot(input.move.x, input.move.y);
-    p.dashX = l ? input.move.x / l : Math.cos(p.aim);
-    p.dashY = l ? input.move.y / l : Math.sin(p.aim);
+    const m = this.wish(input);
+    const still = m.x === 0 && m.z === 0;
+    p.dashX = still ? -Math.sin(p.yaw) : m.x; p.dashZ = still ? -Math.cos(p.yaw) : m.z;
     p.dash = PLAYER.dashTime; p.dashCd = PLAYER.dashCooldown;
-    p.safe = Math.max(p.safe, PLAYER.dashTime + 0.08);
-    this.sounds.push('dash');
+    p.safe = Math.max(p.safe, PLAYER.dashTime + 0.1);
+    this.emit('dash');
+  }
+
+  private wish(i: Intent): { x: number; z: number } {
+    const s = Math.sin(this.player.yaw), c = Math.cos(this.player.yaw), l = Math.max(1, Math.hypot(i.forward, i.right));
+    return { x: (-s * i.forward + c * i.right) / l, z: (-c * i.forward - s * i.right) / l };
   }
 
   private movePlayer(dt: number, input: Intent): void {
     const p = this.player;
-    p.dashCd = Math.max(0, p.dashCd - dt);
-    p.safe = Math.max(0, p.safe - dt);
-    p.sinceHurt += dt;
+    p.dashCd = Math.max(0, p.dashCd - dt); p.safe = Math.max(0, p.safe - dt); p.sinceHurt += dt;
     if (p.dash > 0) {
       p.dash -= dt;
-      p.vx = p.dashX * PLAYER.dashSpeed; p.vy = p.dashY * PLAYER.dashSpeed;
-      this.fx.burst(p.x, p.y, '#ffe14d', 1, 60);
+      p.vx = p.dashX * PLAYER.dashSpeed; p.vz = p.dashZ * PLAYER.dashSpeed; p.vy = Math.max(p.vy, 0);
+      if (p.dash <= 0) { p.vx *= 0.4; p.vz *= 0.4; }
     } else {
-      const l = Math.max(1, Math.hypot(input.move.x, input.move.y));
-      const k = 1 - Math.exp(-PLAYER.accel * dt);
-      p.vx += ((input.move.x / l) * PLAYER.speed - p.vx) * k;
-      p.vy += ((input.move.y / l) * PLAYER.speed - p.vy) * k;
+      const w = this.wish(input), k = 1 - Math.exp(-(p.grounded ? PLAYER.accel : PLAYER.accel * 0.5) * dt);
+      p.vx += (w.x * PLAYER.speed - p.vx) * k; p.vz += (w.z * PLAYER.speed - p.vz) * k;
     }
-    p.x = clamp(p.x + p.vx * dt, ARENA.left + PLAYER.r, ARENA.right - PLAYER.r);
-    p.y = clamp(p.y + p.vy * dt, ARENA.top + PLAYER.r, ARENA.bottom - PLAYER.r);
-    p.walk += Math.hypot(p.vx, p.vy) * dt;
-    // The trade-off: health only comes back while the bar is in its place.
+    p.x += p.vx * dt; p.z += p.vz * dt;
+    this.arena.collide(p, PLAYER.r);
+    const ground = this.arena.ground(p.x, p.y, p.z);
+    p.vy -= GRAVITY * dt; p.y += p.vy * dt;
+    p.grounded = p.y <= ground;
+    if (p.grounded) {
+      p.y = ground; p.vy = 0; p.jumps = 0;
+      p.walk += Math.hypot(p.vx, p.vz) * dt;
+      if (PADS.some((d) => Math.hypot(p.x - d.x, p.z - d.z) < d.r)) {
+        p.vy = PLAYER.padJump; p.jumps = 1; p.grounded = false; this.emit('pad', { ...p });
+      }
+    } else if (p.jumps === 0) p.jumps = 1;
+    if (p.y < -14) {
+      Object.assign(p, { x: 0, y: 7, z: 5, vx: 0, vy: 0, vz: 0, jumps: 1, dash: 0 });
+      this.emit('fall'); this.damage(PLAYER.fallDamage, 'fall'); p.safe = 1.6;
+    }
+    // The trade-off: health only comes back while the bar is on the HUD.
     if (this.bar.state === 'docked' && p.sinceHurt > PLAYER.regenDelay) p.hp = Math.min(PLAYER.maxHp, p.hp + PLAYER.regen * dt);
   }
 
-  private updateAttack(dt: number): void {
-    const { player: p, bar: b } = this;
-    b.rest = Math.max(0, b.rest - dt);
-    if (b.state !== 'held') { this.updatePunch(dt); return; }
-    p.punch = 0;
-    const total = swingTime(p.hp), reach = barLength(p.hp);
-    if (b.swing < 0 && b.rest <= 0 && this.attackBuffer > 0) {
-      b.swing = 0; b.swingAim = p.aim; b.side = b.side === 1 ? -1 : 1; b.hits.clear();
-      this.sounds.push('swing');
-    }
-    if (b.swing >= 0) {
-      const from = b.swing;
-      b.swing += dt;
-      // Check a few angles per step so a fast swing cannot skip an enemy.
-      for (let i = 1; i <= 5; i++) {
-        const a = swingAngle(b, from + (dt * i) / 5, p.hp);
-        const tip = { x: p.x + Math.cos(a) * reach, y: p.y + Math.sin(a) * reach };
-        for (const e of this.enemies) {
-          if (e.hp <= 0 || e.mode === 'spawn' || b.hits.has(e.id)) continue;
-          if (distToSegment(e, p, tip) > e.r + BAR.thick / 2) continue;
-          b.hits.set(e.id, 1);
-          this.hit(e, barDamage(p.hp, b.charged), this.swingPush(e, b.swingAim), this.barKnock());
-        }
-      }
-      b.angle = swingAngle(b, b.swing, p.hp);
-      if (b.swing >= total) { b.swing = -1; b.rest = BAR.rest; b.charged = false; }
-    } else b.angle = p.aim + (b.side * BAR.arc) / 2;
-    b.x = p.x; b.y = p.y;
+  private damage(amount: number, line: LineKey = 'hurt'): void {
+    const p = this.player, before = p.hp;
+    p.hp -= amount; p.safe = PLAYER.hurtSafe; p.sinceHurt = 0;
+    this.combo = 0; this.comboTime = 0; this.kick(0.9); this.stop = 0.07;
+    this.emit('hurt');
+    if (p.hp <= 0) { p.hp = 0; this.over = true; this.say('over'); this.emit('over'); }
+    else if (before > BAR.critHp && p.hp <= BAR.critHp) { this.say('low'); this.emit('hit', undefined, undefined, 'TINY BAR = DOUBLE DAMAGE'); }
+    else if (line !== 'hurt' || Math.random() < 0.35) this.say(line);
   }
 
-  private barKnock(): number {
-    return BAR.knockMin + (BAR.knockMax - BAR.knockMin) * hpFrac(this.player.hp) + (this.bar.charged ? 400 : 0);
-  }
-
-  private updatePunch(dt: number): void {
+  private hurtFrom(from: Vec3, amount: number): void {
     const p = this.player;
-    if (p.punch > 0) p.punch -= dt;
-    else if (this.attackBuffer > 0 && this.bar.rest <= 0) {
-      p.punch = PUNCH.time; this.bar.rest = 0.3; this.punchHits.clear(); this.sounds.push('punch');
-    } else return;
-    const at = { x: p.x + Math.cos(p.aim) * PUNCH.reach * 0.6, y: p.y + Math.sin(p.aim) * PUNCH.reach * 0.6 };
+    if (p.safe > 0) return;
+    const d = Math.hypot(p.x - from.x, p.z - from.z) || 1;
+    p.vx = ((p.x - from.x) / d) * 13; p.vz = ((p.z - from.z) / d) * 13; p.vy = 4;
+    this.damage(amount);
+  }
+
+  // ---- Health bar ----
+  private rip(): void {
+    const p = this.player;
+    this.bar.state = 'held'; this.bar.swing = -1; this.used.add('rip');
+    this.emit('rip', undefined, undefined, 'RIIIP!'); this.say('rip'); this.kick(0.7);
     for (const e of this.enemies) {
-      if (e.hp <= 0 || e.mode === 'spawn' || this.punchHits.has(e.id) || dist(at, e) > e.r + 26) continue;
-      this.punchHits.add(e.id);
-      this.hit(e, PUNCH.damage, p.aim, PUNCH.knock);
+      const d = dist3(centre(e), this.eye());
+      if (d < 6 && e.mode !== 'dying') this.push(e, (e.x - p.x) / d, (e.z - p.z) / d, 13);
     }
   }
 
-  private updateLooseBar(dt: number): void {
-    const { player: p, bar: b, fx } = this;
-    if (b.state !== 'thrown' && b.state !== 'ground') return;
+  private dock(): void {
+    if (this.bar.state !== 'held') return;
+    this.bar = makeBar(); this.used.add('heal'); this.say('heal'); this.emit('dock', undefined, undefined, 'HEALING...');
+  }
+
+  private updateSwing(dt: number): void {
+    const { bar: b, player: p } = this;
+    if (b.state === 'docked') {
+      if (this.swingBuffer > 0) { this.rip(); this.swingBuffer = 0; }
+      return;
+    }
+    if (b.state !== 'held') return;
+    const total = swingTime(p.hp);
+    if (b.swing < 0) {
+      if (this.swingBuffer <= 0) return;
+      b.swing = 0; b.side = b.side === 1 ? -1 : 1; b.hits.clear();
+      this.used.add('swing'); this.emit('swing');
+    }
+    b.swing += dt;
+    const t = b.swing / total;
+    if (t > 0.2 && t < 0.7) this.swingHits();
+    if (t >= 1) { b.swing = -1; b.charged = false; }
+  }
+
+  private swingHits(): void {
+    const { bar: b, player: p } = this;
+    const eye = this.eye(), dir = lookDir(p.yaw, p.pitch), reach = barLength(p.hp) + 1.1;
+    const inFront = (c: Vec3, r: number) => {
+      const d = dist3(c, eye);
+      return d < reach + r && (d < r + 0.8 || ((c.x - eye.x) * dir.x + (c.y - eye.y) * dir.y + (c.z - eye.z) * dir.z) / d > BAR.cone);
+    };
+    for (const e of this.enemies) {
+      if (e.mode === 'dying' || b.hits.has(e.id) || !inFront(centre(e), e.r)) continue;
+      b.hits.add(e.id);
+      this.used.add('smash');
+      this.hit(e, barDamage(p.hp, b.charged), -Math.sin(p.yaw), -Math.cos(p.yaw), this.knock());
+    }
+    // Baseball: bat shots straight back to where you are looking.
+    for (const s of this.shots) {
+      if (s.mine || !inFront(s, 0.6)) continue;
+      const aim = this.assist(eye, dir, 0.88);
+      Object.assign(s, { mine: true, life: 2, vx: aim.x * ENEMY.reflectSpeed, vy: aim.y * ENEMY.reflectSpeed, vz: aim.z * ENEMY.reflectSpeed });
+      this.score += 50 * this.mult; this.kick(0.4);
+      this.emit('reflect', { ...s }, 0xffe14d, 'HOME RUN!');
+    }
+  }
+
+  private knock(): number { return lerp(BAR.knockMin, BAR.knockMax, hpFrac(this.player.hp)) + (this.bar.charged ? 8 : 0); }
+
+  private throwBar(): void {
+    const { bar: b, player: p } = this;
+    if (b.state === 'thrown') return;
+    if (b.state === 'docked') this.rip();
+    const d = this.assist(this.eye(), lookDir(p.yaw, p.pitch), 0.985), eye = this.eye();
+    Object.assign(b, {
+      state: 'thrown', returning: false, age: 0, swing: -1, x: eye.x + d.x, y: eye.y + d.y - 0.2, z: eye.z + d.z,
+      vx: d.x * BAR.throwSpeed, vy: d.y * BAR.throwSpeed, vz: d.z * BAR.throwSpeed,
+    });
+    b.hits.clear(); this.used.add('throw'); this.emit('throw');
+    if (Math.random() < 0.3) this.say('thrown');
+  }
+
+  private updateThrown(dt: number): void {
+    const { bar: b, player: p } = this;
+    if (b.state !== 'thrown') return;
     b.age += dt;
-    const half = barLength(p.hp) / 2;
-    if (b.state === 'thrown') {
-      const drag = Math.exp(-BAR.drag * dt);
-      b.vx *= drag; b.vy *= drag;
-      b.x += b.vx * dt; b.y += b.vy * dt; b.angle += b.spin * dt;
-      const m = 22;
-      const hitX = b.x < ARENA.left + m || b.x > ARENA.right - m, hitY = b.y < ARENA.top + m || b.y > ARENA.bottom - m;
-      if (hitX || hitY) {
-        if (hitX) b.vx *= -0.95;
-        if (hitY) b.vy *= -0.95;
-        b.x = clamp(b.x, ARENA.left + m, ARENA.right - m); b.y = clamp(b.y, ARENA.top + m, ARENA.bottom - m);
-        this.sounds.push('bounce'); fx.kick(5); fx.burst(b.x, b.y, '#ffffff', 6, 260);
+    const eye = this.eye();
+    if (!b.returning && (b.age > BAR.throwTime || this.arena.solid(b))) {
+      if (b.age <= BAR.throwTime) this.emit('slam', { ...b }, 0xffffff);
+      b.returning = true; b.hits.clear();
+    }
+    if (b.returning) {
+      const d = dist3(b, eye) || 1;
+      if (d < 1.3) {
+        b.state = 'held'; b.charged = true; this.emit('catch', undefined, undefined, 'CATCH! POWER HIT READY'); return;
       }
+      b.vx = ((eye.x - b.x) / d) * BAR.returnSpeed; b.vy = ((eye.y - b.y) / d) * BAR.returnSpeed; b.vz = ((eye.z - b.z) / d) * BAR.returnSpeed;
+    }
+    b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+    const l = Math.hypot(b.vx, b.vz) || 1;
+    for (const e of this.enemies) {
+      if (e.mode === 'dying' || b.hits.has(e.id) || dist3(centre(e), b) > e.r + barLength(p.hp) * 0.4) continue;
+      b.hits.add(e.id);
+      this.hit(e, barDamage(p.hp, b.charged), b.vx / l, b.vz / l, this.knock() * 0.8);
+    }
+  }
+
+  // ---- Score gun and pause button ----
+  /** Bends a shot towards an enemy that is almost under the crosshair. */
+  private assist(from: Vec3, dir: Vec3, minDot: number): Vec3 {
+    let best = dir, bestDot = minDot;
+    for (const e of this.enemies) {
+      if (e.mode === 'dying') continue;
+      const c = centre(e), d = dist3(c, from) || 1;
+      const v = { x: (c.x - from.x) / d, y: (c.y - from.y) / d, z: (c.z - from.z) / d };
+      const dot = v.x * dir.x + v.y * dir.y + v.z * dir.z;
+      if (dot > bestDot) { bestDot = dot; best = v; }
+    }
+    return best;
+  }
+
+  private updateGun(dt: number, firing: boolean): void {
+    this.gunCd = Math.max(0, this.gunCd - dt);
+    if (firing && this.gunCd <= 0) {
+      this.gunCd = GUN.gap;
+      if (this.score < GUN.cost) { this.gunCd = 0.4; this.emit('empty', undefined, undefined, 'NO SCORE TO SHOOT!'); }
+      else {
+        const text = String(this.score), eye = this.eye(), look = lookDir(this.player.yaw, this.player.pitch);
+        const d = this.assist(eye, look, 0.993), c = Math.cos(this.player.yaw), s = Math.sin(this.player.yaw);
+        this.score -= GUN.cost;
+        this.digits.push({
+          id: this.nextId++, digit: Number(text[Math.floor(Math.random() * text.length)]), life: GUN.life,
+          x: eye.x + d.x + c * 0.25, y: eye.y + d.y - 0.15, z: eye.z + d.z - s * 0.25,
+          vx: d.x * GUN.speed, vy: d.y * GUN.speed, vz: d.z * GUN.speed,
+        });
+        if (!this.used.has('shoot')) this.say('shoot');
+        this.used.add('shoot'); this.emit('shoot');
+      }
+    }
+    for (const g of this.digits) {
+      g.life -= dt; g.x += g.vx * dt; g.y += g.vy * dt; g.z += g.vz * dt;
+      if (this.arena.solid(g)) { g.life = 0; this.emit('slam', { ...g }, 0xffe14d); continue; }
       for (const e of this.enemies) {
-        if (e.hp <= 0 || e.mode === 'spawn' || (b.hits.get(e.id) ?? -9) > b.age - 0.3) continue;
-        if (dist(b, e) > e.r + half * 0.8) continue;
-        b.hits.set(e.id, b.age);
-        this.hit(e, barDamage(p.hp, b.charged), Math.atan2(b.vy, b.vx), this.barKnock());
+        if (e.mode === 'dying' || dist3(centre(e), g) > e.r + 0.5) continue;
+        g.life = 0; this.hit(e, GUN.damage, g.vx / GUN.speed, g.vz / GUN.speed, 5);
+        break;
       }
-      if (Math.hypot(b.vx, b.vy) < BAR.landSpeed) { b.state = 'ground'; b.age = 0; }
-      else if (b.age > BAR.catchDelay && dist(b, p) < half * 0.6 + PLAYER.r + 8) {
-        this.pickUp(); b.charged = true;
-        fx.text(p.x, p.y - 40, 'CATCH! POWER HIT', '#ffe14d', 32); fx.ring(p.x, p.y, 90, '#ffe14d');
-        this.score += 50 * this.mult;
-        this.sounds.push('catch');
-        if (Math.random() < 0.35) this.say('catch');
-      }
-    } else if (dist(b, p) < half * 0.7 + PLAYER.r) { this.pickUp(); this.sounds.push('pickup'); }
-    else if (b.age > BAR.groundTime) this.dock();
+    }
+    this.digits = this.digits.filter((g) => g.life > 0);
   }
 
-  private pickUp(): void {
-    Object.assign(this.bar, { state: 'held', swing: -1, rest: 0, charged: false });
+  private freeze(): void {
+    if (this.freezeCd > 0 || this.frozen > 0) return;
+    this.frozen = FREEZE.time; this.freezeCd = FREEZE.cooldown; this.used.add('freeze');
+    this.emit('freeze', undefined, undefined, 'PAUSED! SMASH THEM!'); this.say('freeze');
   }
 
-  private push(e: Enemy, angle: number, speed: number): void {
-    const s = e.kind === 'popup' ? speed * 0.7 : speed;
-    e.kx = Math.cos(angle) * s; e.ky = Math.sin(angle) * s;
+  // ---- Damage to enemies ----
+  private push(e: Enemy, dx: number, dz: number, speed: number, lift = BAR.lift): void {
+    const k = e.kind === 'boss' ? 0 : e.kind === 'popup' ? 0.8 : 1;
+    e.vx = dx * speed * k; e.vz = dz * speed * k; e.vy = Math.max(e.vy, lift * k);
   }
 
-  /** Halfway between the swing direction and straight away from the player. */
-  private swingPush(e: Enemy, swing: number): number {
-    const away = Math.atan2(e.y - this.player.y, e.x - this.player.x);
-    return Math.atan2(Math.sin(away) + Math.sin(swing), Math.cos(away) + Math.cos(swing));
-  }
-
-  private hit(e: Enemy, damage: number, angle: number, knock: number): void {
-    e.hp -= damage; e.flash = 0.1;
-    this.push(e, angle, knock);
-    this.fx.burst(e.x, e.y, '#ffffff', 5, 380);
-    this.fx.kick(damage >= 3 ? 11 : 6);
-    this.freeze = Math.max(this.freeze, damage >= 3 ? 0.06 : 0.035);
-    this.sounds.push('hit');
+  private hit(e: Enemy, damage: number, dx: number, dz: number, knock: number): void {
+    e.hp -= damage; e.flash = 0.16;
+    this.push(e, dx, dz, knock, knock > 8 ? BAR.lift : 1.5);
+    const big = damage >= 2;
+    this.kick(big ? 0.35 : 0.1);
+    if (big) this.stop = Math.max(this.stop, damage >= 4 ? 0.06 : 0.035);
+    this.emit('hit', centre(e), 0xffffff);
     if (e.hp <= 0) this.kill(e);
   }
 
-  private kill(e: Enemy): void {
-    this.kills++; this.combo++; this.comboTime = COMBO.window;
-    this.bestCombo = Math.max(this.bestCombo, this.combo);
-    const points = ENEMY[e.kind].score * this.mult;
+  private kill(e: Enemy, label = ''): void {
+    e.hp = 0; e.mode = 'dying'; e.timer = e.kind === 'boss' ? 0.05 : 0.5;
+    this.kills++; this.combo++; this.comboTime = COMBO.window; this.bestCombo = Math.max(this.bestCombo, this.combo);
+    const points = ENEMY[e.kind].score * this.mult * (label ? 2 : 1);
     this.score += points;
-    const color = e.kind === 'badge' ? '#ff4d6d' : '#5aa9ff';
-    this.fx.burst(e.x, e.y, color, e.kind === 'badge' ? 12 : 22, 520);
-    this.fx.ring(e.x, e.y, e.r * 2.4, color);
-    this.fx.text(e.x, e.y - 20, '+' + points, '#ffffff', 20 + this.mult * 2);
-    this.sounds.push('kill');
+    this.emit(label ? 'recycled' : 'kill', centre(e), COLORS[e.kind], `${label}+${points}`);
+    if (e.kind !== 'boss') return;
+    this.won = true;
+    // Quick and healthy runs earn a bonus.
+    this.score += Math.max(0, Math.round(300 - this.time)) * 50 + Math.round(this.player.hp) * 50;
+    this.say('win'); this.emit('win');
   }
 
+  // ---- Enemies ----
   private updateEnemies(dt: number): void {
-    const p = this.player, list = this.enemies;
-    const drag = Math.exp(-3.6 * dt);
-    for (const e of list) {
-      if (e.hp <= 0) continue;
-      e.flash = Math.max(0, e.flash - dt); e.slamCd = Math.max(0, e.slamCd - dt);
-      if (thinkEnemy(e, p, dt)) this.sounds.push('charge');
-      if (e.mode === 'spawn') continue;
-      e.x += e.kx * dt; e.y += e.ky * dt; e.kx *= drag; e.ky *= drag;
-      this.wallSlam(e);
-      if (e.hp > 0 && p.safe <= 0 && Math.hypot(e.kx, e.ky) < 200 && dist(e, p) < e.r * 0.85 + PLAYER.r) this.hurt(e);
-      if (this.over) return;
+    const p = this.player;
+    for (const e of this.enemies) {
+      e.timer -= dt; e.flash = Math.max(0, e.flash - dt); e.bumpCd = Math.max(0, e.bumpCd - dt);
+      const dx = p.x - e.x, dz = p.z - e.z, d = Math.hypot(dx, dz) || 1;
+      if (e.mode !== 'charge' && e.mode !== 'dying') e.yaw = Math.atan2(dx, dz);
+      if (e.kind === 'boss') { this.updateBoss(e, dt, dx, dz, d); if (this.over) return; continue; }
+      const knocked = Math.hypot(e.vx, e.vz) > 2.5;
+      let mx = 0, mz = 0;
+      if (e.mode !== 'dying' && !knocked) {
+        if (e.kind === 'spinner') [mx, mz] = this.thinkSpinner(e, dx / d, dz / d, d);
+        else [mx, mz] = this.thinkWalker(e, dx / d, dz / d, d);
+      } else if (e.mode === 'windup' || e.mode === 'charge') { e.mode = 'walk'; e.timer = 1; }
+      this.moveEnemy(e, dt, mx, mz);
+      if (e.mode === 'dying') continue;
+      if (e.y < -10) { this.recycled++; this.kill(e, 'RECYCLED! '); e.timer = 0; if (Math.random() < 0.4) this.say('recycled'); continue; }
+      if (e.mode !== 'spawn' && !knocked && dist3(centre(e), { x: p.x, y: clamp(e.y + e.r, p.y, p.y + 1.7), z: p.z }) < e.r + PLAYER.r) {
+        this.hurtFrom(e, ENEMY[e.kind].damage);
+        if (this.over) return;
+      }
     }
-    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) this.bump(list[i]!, list[j]!);
+    for (let i = 0; i < this.enemies.length; i++) for (let j = i + 1; j < this.enemies.length; j++) this.bump(this.enemies[i]!, this.enemies[j]!);
   }
 
-  private wallSlam(e: Enemy): void {
-    const x = clamp(e.x, ARENA.left + e.r, ARENA.right - e.r), y = clamp(e.y, ARENA.top + e.r, ARENA.bottom - e.r);
-    if (x === e.x && y === e.y) return;
-    const speed = Math.hypot(e.kx, e.ky);
-    if (x !== e.x) e.kx *= -0.6;
-    if (y !== e.y) e.ky *= -0.6;
-    e.x = x; e.y = y;
-    if (speed > ENEMY.slamSpeed && e.slamCd <= 0) this.slam(e);
+  private thinkWalker(e: Enemy, dx: number, dz: number, d: number): [number, number] {
+    if (e.mode === 'spawn') return [0, 0];
+    if (e.mode === 'walk') {
+      if (e.kind === 'popup' && e.timer <= 0 && d < 14 && e.grounded) { e.mode = 'windup'; e.timer = 0.75; }
+      const s = e.speed;
+      // Walkers respect the edge; only knocks and charges carry them over.
+      return this.arena.onFloor(e.x + dx * 0.5, e.z + dz * 0.5, 0.4) ? [dx * s, dz * s] : [0, 0];
+    }
+    if (e.mode === 'windup') {
+      e.dirX = dx; e.dirZ = dz;
+      if (e.timer <= 0) { e.mode = 'charge'; e.timer = 0.75; this.emit('charge', centre(e)); }
+      return [-dx * 1.5, -dz * 1.5];
+    }
+    if (e.mode === 'charge') {
+      if (e.timer <= 0) { e.mode = 'tired'; e.timer = 1.1; }
+      return [e.dirX * ENEMY.chargeSpeed, e.dirZ * ENEMY.chargeSpeed];
+    }
+    if (e.timer <= 0) { e.mode = 'walk'; e.timer = 1.6; }
+    return [0, 0];
+  }
+
+  private thinkSpinner(e: Enemy, dx: number, dz: number, d: number): [number, number] {
+    if (e.mode === 'spawn') return [0, 0];
+    if (e.timer <= 0) {
+      e.timer = 2.6 + e.variant;
+      const c = centre(e), eye = this.eye(), l = dist3(c, eye) || 1, s = ENEMY.shotSpeed / l;
+      this.shots.push({ id: this.nextId++, ...c, vx: (eye.x - c.x) * s, vy: (eye.y - 0.3 - c.y) * s, vz: (eye.z - c.z) * s, life: 5, mine: false });
+      this.emit('enemyshot', c);
+    }
+    const side = e.variant > 0.5 ? 1 : -1, pull = clamp((d - 9) * 0.5, -1, 1);
+    const mx = (dx * pull - dz * side * 0.7) * e.speed, mz = (dz * pull + dx * side * 0.7) * e.speed;
+    return this.arena.onFloor(e.x + mx * 0.2, e.z + mz * 0.2, 1) ? [mx, mz] : [dx * e.speed, dz * e.speed];
+  }
+
+  private moveEnemy(e: Enemy, dt: number, mx: number, mz: number): void {
+    e.x += (e.vx + mx) * dt; e.z += (e.vz + mz) * dt;
+    const blocked = this.arena.collide(e, e.r);
+    const flies = e.kind === 'spinner' && e.mode !== 'dying' && Math.hypot(e.vx, e.vz) < 9;
+    const drag = Math.exp(-(e.grounded ? 3.2 : flies ? 2.5 : 0.5) * dt);
+    e.vx *= drag; e.vz *= drag;
+    if (flies) {
+      const target = 2.3 + Math.sin(this.time * 2 + e.variant * 9) * 0.4;
+      e.vy = clamp((target - e.y) * 3, -9, 6); e.y += e.vy * dt;
+      if (e.mode === 'spawn' && Math.abs(e.y - target) < 0.5) { e.mode = 'walk'; e.timer = 1 + e.variant; }
+      return;
+    }
+    const ground = this.arena.ground(e.x, e.y, e.z);
+    e.vy -= GRAVITY * dt; e.y += e.vy * dt;
+    e.grounded = e.y <= ground;
+    if (!e.grounded) return;
+    e.y = ground; e.vy = 0;
+    if (e.mode === 'spawn') { e.mode = 'walk'; e.timer = 1 + e.variant; this.emit('slam', { ...e }, 0xffffff); }
+    if (e.mode === 'walk' && blocked && this.arena.onFloor(e.x, e.z)) e.vy = 13;
   }
 
   /** Knocked enemies work like bowling balls. */
   private bump(a: Enemy, b: Enemy): void {
-    if (a.hp <= 0 || b.hp <= 0 || a.mode === 'spawn' || b.mode === 'spawn') return;
-    const dx = b.x - a.x, dy = b.y - a.y, min = a.r + b.r;
-    if (Math.abs(dx) > min || Math.abs(dy) > min) return;
-    const d = Math.hypot(dx, dy) || 1;
+    if (a.kind === 'boss' || b.kind === 'boss' || a.mode === 'spawn' || b.mode === 'spawn') return;
+    const dx = b.x - a.x, dz = b.z - a.z, min = a.r + b.r;
+    if (Math.abs(dx) > min || Math.abs(dz) > min || Math.abs(a.y + a.r - b.y - b.r) > min) return;
+    const d = Math.hypot(dx, dz) || 1;
     if (d >= min) return;
-    const nx = dx / d, ny = dy / d, half = (min - d) / 2;
-    a.x -= nx * half; a.y -= ny * half; b.x += nx * half; b.y += ny * half;
-    const sa = Math.hypot(a.kx, a.ky), sb = Math.hypot(b.kx, b.ky);
-    const [fast, slow, dir] = sa > sb ? [a, b, 1] as const : [b, a, -1] as const;
-    const speed = Math.max(sa, sb);
-    if (speed < ENEMY.slamSpeed || slow.slamCd > 0) return;
-    slow.kx = nx * dir * speed * 0.8; slow.ky = ny * dir * speed * 0.8;
-    fast.kx *= 0.5; fast.ky *= 0.5;
-    this.slam(slow);
-    if (fast.slamCd <= 0) this.slam(fast);
+    const nx = dx / d, nz = dz / d, half = (min - d) / 2;
+    if (a.mode !== 'dying' && b.mode !== 'dying') { a.x -= nx * half; a.z -= nz * half; b.x += nx * half; b.z += nz * half; }
+    const sa = Math.hypot(a.vx, a.vz), sb = Math.hypot(b.vx, b.vz), speed = Math.max(sa, sb);
+    const slow = sa > sb ? b : a, dir = sa > sb ? 1 : -1;
+    if (speed < ENEMY.bumpSpeed || slow.mode === 'dying' || slow.bumpCd > 0) return;
+    slow.bumpCd = 0.4;
+    this.push(slow, nx * dir, nz * dir, speed * 0.85, 5);
+    slow.hp -= ENEMY.bumpDamage; slow.flash = 0.16;
+    this.emit('slam', centre(slow), 0xffe14d, 'BOWLED!');
+    if (slow.hp <= 0) this.kill(slow);
   }
 
-  private slam(e: Enemy): void {
-    e.slamCd = 0.25; e.flash = 0.08; e.hp -= ENEMY.slamDamage;
-    this.fx.burst(e.x, e.y, '#ffe14d', 4, 300);
-    this.sounds.push('slam');
-    if (e.hp <= 0) this.kill(e);
+  /** The START button: leaps at you and makes a shockwave you must jump over. */
+  private updateBoss(e: Enemy, dt: number, dx: number, dz: number, d: number): void {
+    const p = this.player, angry = e.hp < e.maxHp / 2;
+    if (e.mode === 'dying') return;
+    if (e.mode === 'spawn' || e.mode === 'leap') {
+      e.vy -= GRAVITY * dt; e.y += e.vy * dt;
+      if (e.mode === 'leap') { e.x = clamp(e.x + e.dirX * dt, -17, 17); e.z = clamp(e.z + e.dirZ * dt, -17, 17); }
+      if (e.y <= 0) {
+        e.y = 0; e.vy = 0; e.mode = 'tired'; e.timer = angry ? 1.1 : 1.7;
+        this.shockwaves.push({ x: e.x, z: e.z, r: e.r, hit: false });
+        this.kick(0.8); this.emit('stomp', { ...e }, 0x4be08a);
+        if (angry && this.enemies.filter((o) => o.kind !== 'boss' && o.mode !== 'dying').length < 5) {
+          for (const s of [-1, 1]) this.enemies.push(makeEnemy(this.nextId++, 'badge', clamp(e.x + s * 6, -18, 18), e.z, 3, 0.5));
+        }
+      }
+    } else if (e.mode === 'tired' && e.timer <= 0) { e.mode = 'windup'; e.timer = 0.5; }
+    else if (e.mode === 'windup' && e.timer <= 0) {
+      const up = angry ? 13 : 15, air = (2 * up) / GRAVITY, go = Math.min(d, 16) / d / air;
+      e.vy = up; e.dirX = dx * go; e.dirZ = dz * go; e.mode = 'leap';
+      this.emit('charge', centre(e));
+    }
+    if (d < e.r + PLAYER.r && p.y < e.y + 3.2 && p.y + 1.7 > e.y) this.hurtFrom(e, ENEMY.boss.damage);
   }
 
-  private hurt(e: Enemy): void {
-    const p = this.player, before = p.hp;
-    p.hp -= ENEMY[e.kind].damage; p.safe = PLAYER.hurtSafe; p.sinceHurt = 0;
-    this.combo = 0; this.comboTime = 0;
-    const a = Math.atan2(p.y - e.y, p.x - e.x);
-    p.vx = Math.cos(a) * 620; p.vy = Math.sin(a) * 620;
-    this.push(e, a + Math.PI, 300);
-    this.fx.kick(16); this.fx.burst(p.x, p.y, '#4be08a', 16, 420); this.freeze = 0.1;
-    this.sounds.push('hurt');
-    if (p.hp <= 0) {
-      p.hp = 0; this.over = true; this.sounds.push('over'); this.say('over');
-      this.fx.burst(p.x, p.y, '#ffe14d', 50, 700); this.fx.kick(20);
-    } else if (before > BAR.critHp && p.hp <= BAR.critHp) {
-      this.say('low'); this.fx.text(p.x, p.y - 44, 'SHORT = FAST + STRONG', '#ff4d6d', 26);
-    } else if (Math.random() < 0.35) this.say('hurt');
+  private updateShots(dt: number): void {
+    const p = this.player;
+    for (const s of this.shots) {
+      s.life -= dt; s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
+      if (this.arena.solid(s)) { s.life = 0; this.emit('slam', { ...s }, 0xff5cf0); continue; }
+      if (!s.mine) {
+        if (dist3(s, { x: p.x, y: clamp(s.y, p.y, p.y + 1.7), z: p.z }) < 0.35 + PLAYER.r && p.safe <= 0) {
+          s.life = 0; this.hurtFrom(s, ENEMY.shotDamage);
+          if (this.over) return;
+        }
+        continue;
+      }
+      for (const e of this.enemies) {
+        if (e.mode === 'dying' || dist3(centre(e), s) > e.r + 0.7) continue;
+        s.life = 0; this.hit(e, ENEMY.reflectDamage, s.vx / ENEMY.reflectSpeed, s.vz / ENEMY.reflectSpeed, 15);
+        break;
+      }
+    }
+    this.shots = this.shots.filter((s) => s.life > 0);
+  }
+
+  private updateShockwaves(dt: number): void {
+    const p = this.player;
+    for (const w of this.shockwaves) {
+      w.r += 13 * dt;
+      if (!w.hit && p.y < 0.6 && Math.abs(Math.hypot(p.x - w.x, p.z - w.z) - w.r) < 0.6 && p.safe <= 0) {
+        w.hit = true; this.hurtFrom({ x: w.x, y: 0, z: w.z }, 15);
+      }
+    }
+    this.shockwaves = this.shockwaves.filter((w) => w.r < 26);
   }
 
   private updateWaves(dt: number): void {
-    if (this.queue.length === 0 && this.enemies.every((e) => e.hp <= 0)) {
+    if (this.over || this.won) return;
+    if (this.wave === BOSS_WAVE) this.arena.sink = Math.min(1, this.arena.sink + dt);
+    if (this.queue.length === 0 && this.enemies.length === 0) {
       this.waveGap -= dt;
       if (this.waveGap > 0) return;
-      if (this.wave > 0) this.score += this.wave * 100;
-      this.wave++; this.waveGap = 1.4; this.waveTime = 0; this.waveBanner = 1.6;
+      if (this.wave > 0) { this.score += this.wave * 250; this.player.hp = Math.min(PLAYER.maxHp, this.player.hp + PLAYER.waveHeal); }
+      this.wave++; this.waveGap = 1.8; this.waveTime = 0;
       this.queue = buildWave(this.wave, this.seed);
-      this.sounds.push('wave');
+      const boss = this.wave === BOSS_WAVE;
+      this.emit(boss ? 'boss' : 'wave');
+      if (boss) this.say('boss');
     }
+    if (this.frozen > 0) return;
     this.waveTime += dt;
     while (this.queue.length && this.queue[0]!.at <= this.waveTime) {
       const s = this.queue.shift()!;
-      this.enemies.push(makeEnemy(this.nextId++, s.kind, s.x, s.y, this.wave, s.variant));
+      this.enemies.push(makeEnemy(this.nextId++, s.kind, s.x, s.z, this.wave, s.variant));
     }
   }
 }

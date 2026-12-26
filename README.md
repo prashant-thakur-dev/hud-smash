@@ -1,17 +1,22 @@
 # HUD SMASH
 
-The game fights you, and your only weapons are the things on your screen. Rip off your own health bar and start swinging.
+A 3D first-person game that fights you, where your only weapons are the things on your screen. Rip off your own health bar and start swinging.
 
-**Status:** Stage 1, a playable test arena. See [the plan](docs/PLAN.md).
+**Play:** https://prashant-thakur-dev.github.io/hud-smash/ (computer with a keyboard)
+
+**Status:** World 1 of 5 is playable. See [the plan](docs/PLAN.md).
 
 ## Controls
 | Action | Control |
 |---|---|
-| Move / dash | WASD / Space |
-| Rip off or put back the health bar | E, near the bar |
-| Swing | Left click or arrow keys |
-| Throw | Right click or Q |
-| Pause / mute / full screen | P / M / F |
+| Move / look | WASD / mouse, or arrow keys |
+| Rip off the health bar, then smash | Left click |
+| Throw it (it comes back) | Right click |
+| Shoot your score | Hold Q |
+| Freeze enemies | E |
+| Put the bar back to heal | R |
+| Jump twice / dash | Space / Shift |
+| Pause / mute / full screen / mouse speed | P / M / F / - and + |
 
 ## Run it locally
 Needs Node 22.12 or newer. On Windows, double-click `play.bat`, or run:

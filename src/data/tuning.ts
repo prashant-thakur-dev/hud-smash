@@ -1,31 +1,37 @@
-/** Every number worth tweaking for game feel lives here. */
-export const VIEW = { w: 1280, h: 720 };
-export const ARENA = { left: 20, top: 20, right: 1260, bottom: 700 };
-
-/** Where the health bar sits when it is part of the HUD. */
-export const SOCKET = { x: 44, y: 44, w: 260, h: 30 };
+/** Every number worth tweaking for game feel lives here. Distances are metres. */
+export const ARENA_HALF = 21;
+export const GRAVITY = 26;
 
 export const PLAYER = {
-  r: 17, speed: 330, accel: 14, maxHp: 100,
-  dashSpeed: 1000, dashTime: 0.15, dashCooldown: 0.6,
-  hurtSafe: 0.9, grabRange: 110, regen: 5, regenDelay: 2,
+  r: 0.5, eye: 1.65, speed: 8.5, accel: 13, jump: 10, jumps: 2, padJump: 19,
+  dashSpeed: 26, dashTime: 0.16, dashCooldown: 0.8,
+  maxHp: 100, hurtSafe: 0.9, fallDamage: 20, waveHeal: 20,
+  regen: 14, regenDelay: 3,
 };
 
 export const BAR = {
-  minLen: 62, maxLen: 215, thick: 26,
-  arc: 2.7, swingFast: 0.13, swingSlow: 0.24, rest: 0.07,
-  damage: 2, critDamage: 3, critHp: 30, chargedBonus: 3,
-  knockMin: 560, knockMax: 950,
-  throwSpeed: 1250, drag: 1.05, landSpeed: 230,
-  catchDelay: 0.22, groundTime: 8,
+  minLen: 1.5, maxLen: 3.4,
+  swingFast: 0.24, swingSlow: 0.36, cone: 0.35,
+  damage: 2, critDamage: 4, critHp: 30, chargedBonus: 3,
+  knockMin: 14, knockMax: 21, lift: 6,
+  throwSpeed: 34, throwTime: 0.5, returnSpeed: 40,
 };
 
-export const PUNCH = { reach: 58, damage: 1, time: 0.16, knock: 420 };
+export const GUN = { cost: 25, damage: 1, speed: 48, gap: 0.12, life: 1.2 };
+export const FREEZE = { time: 3, cooldown: 14 };
+export const COMBO = { window: 3.2, step: 5, maxMult: 8 };
 
 export const ENEMY = {
-  badge: { r: 19, hp: 3, speed: 135, damage: 12, score: 100 },
-  popup: { r: 36, hp: 7, speed: 85, damage: 20, score: 300 },
-  slamSpeed: 380, slamDamage: 1, maxAlive: 32,
+  badge: { r: 0.65, hp: 2, speed: 4, damage: 10, score: 100 },
+  popup: { r: 1.15, hp: 7, speed: 2.6, damage: 18, score: 300 },
+  spinner: { r: 0.8, hp: 2, speed: 3.5, damage: 10, score: 200 },
+  boss: { r: 2.7, hp: 70, speed: 0, damage: 20, score: 5000 },
+  chargeSpeed: 17, bumpSpeed: 8, bumpDamage: 2,
+  shotSpeed: 11, shotDamage: 10, reflectSpeed: 30, reflectDamage: 4,
 };
 
-export const COMBO = { window: 2.6, step: 5, maxMult: 8 };
+/** Badges, popups and spinners per wave. The boss follows the last one. */
+export const WAVES = [[5, 0, 0], [7, 1, 0], [8, 2, 2], [10, 3, 2], [12, 4, 3]] as const;
+
+/** Score needed for each rank on World 1. */
+export const RANKS = [['S', 45000], ['A', 32000], ['B', 20000], ['C', 10000], ['D', 0]] as const;

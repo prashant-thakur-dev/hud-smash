@@ -1,15 +1,13 @@
-export interface Vec { x: number; y: number }
+export interface Vec3 { x: number; y: number; z: number }
 
 export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-export const dist = (a: Vec, b: Vec) => Math.hypot(a.x - b.x, a.y - b.y);
+export const dist3 = (a: Vec3, b: Vec3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
-/** Distance from point p to the segment a-b. */
-export function distToSegment(p: Vec, a: Vec, b: Vec): number {
-  const dx = b.x - a.x, dy = b.y - a.y;
-  const len2 = dx * dx + dy * dy;
-  const t = len2 === 0 ? 0 : clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0, 1);
-  return Math.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
+/** Unit vector for a camera direction. Yaw 0 looks along -z, like Three.js. */
+export function lookDir(yaw: number, pitch: number): Vec3 {
+  const c = Math.cos(pitch);
+  return { x: -Math.sin(yaw) * c, y: Math.sin(pitch), z: -Math.cos(yaw) * c };
 }
 
 /** Seeded random numbers, so every player in a match can face the same waves. */

@@ -2,8 +2,10 @@
 
 **Hook:** the game fights you, and your only weapons are the things on your screen.
 
+**Format:** 3D, first person. The HUD is stuck to your own view, so you tear your weapons off it.
+
 ## Goals
-- A full run takes 10-15 minutes. Easy to learn: move, dash, grab, swing, throw.
+- A full run takes 10-15 minutes. Easy to learn: move, jump, dash, smash, throw.
 - Good enough to publish, not only to show in a video.
 - Competitive: comparable scores for four people on one laptop.
 - A sense of achievement: ranks, unlocks and achievements.
@@ -25,15 +27,16 @@
 - Leaderboard saved in the browser. An online one needs a server: decide in Stage 5.
 
 ## Stages (a playable build and a review after each)
-1. **Feel** - move, dash, rip off the health bar, swing, throw, catch, two enemies.
-2. **Worlds 1-2** - score digits as weapons, two bosses, level flow.
-3. **Worlds 3-5** - remaining weapons, enemies and bosses, the finale.
+1. **World 1 in 3D** - health bar bat, score gun, pause button, three enemies, five waves, the Start Button boss.
+2. **Worlds 2-3** - timer bomb, new arenas, enemies and bosses, moving from world to world.
+3. **Worlds 4-5** - volume slider, remaining enemies and bosses, the finale.
 4. **Achievement and competition** - ranks, achievements, unlocks, party mode, leaderboard.
 5. **Release** - music, tutorial, balancing, settings, publishing.
 
 ## Structure
-- `src/core` loop, input, maths; `src/entities` player, bar, enemies; `src/systems` game rules, waves, effects
-- `src/render` drawing only; `src/audio` sound; `src/data` tuning numbers and dialogue; `tests` headless checks
+- `src/core` loop, input, maths; `src/world` arena; `src/entities` player, bar, enemies; `src/systems` game rules and waves
+- `src/render` Three.js drawing only; `src/ui` HUD and menus; `src/audio` sound and music; `src/data` tuning and dialogue; `tests` headless checks
 
 ## Feedback log
 - Before Stage 1: 3 minutes is too short; wants 10-15 minutes, publishable, achievements, score comparison for 4 players.
+- 2D version: rejected. Wants 3D and first person, and clicking the health bar did nothing. Now one click anywhere rips it off.
